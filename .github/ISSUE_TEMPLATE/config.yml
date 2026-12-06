@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Vulnerabilidade de segurança
+    url: https://github.com/olhy-services/olhy-tiny-tunnel/security/advisories/new
+    about: Reporte de forma privada. Não abra issue pública.
+  - name: Dúvida de uso
+    url: https://github.com/olhy-services/olhy-tiny-tunnel/discussions
+    about: Perguntas, ideias e ajuda de uso.

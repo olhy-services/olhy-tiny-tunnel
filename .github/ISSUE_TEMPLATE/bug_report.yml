@@ -1,0 +1,70 @@
+name: Bug report
+description: Reportar um comportamento incorreto
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Antes de abrir, procure uma issue existente. Para vulnerabilidades, **não** use este formulário: siga o SECURITY.md.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema
+      description: O que está errado? Inclua o erro e o comportamento esperado.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Como reproduzir
+      description: Passos mínimos, com comandos e payloads.
+      placeholder: |
+        1. subir com ...
+        2. criar tópico ...
+        3. publicar ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Versão ou commit
+      placeholder: v0.1.0 ou abc1234
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Ambiente
+      description: SO, arquitetura, Go (se compilou localmente), TLS/proxy.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: auth
+    attributes:
+      label: Autenticação
+      options:
+        - Desligada (sem TINYTUNNEL_API_KEYS)
+        - Ligada por chave de ambiente
+        - Ligada por chave dinâmica
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidências
+      description: Logs, requisição curl, trecho de config. Remova tokens e dados sensíveis.
+    validations:
+      required: false
+
+  - type: textarea
+    id: attempted
+    attributes:
+      label: O que você já tentou
+    validations:
+      required: false

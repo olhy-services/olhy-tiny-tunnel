@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Olhy Tiny Tunnel</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="login" class="login" hidden>
+    <form id="login-form" class="login-box">
+      <div class="login-brand">
+        <span class="mark" aria-hidden="true"></span>
+        <div>
+          <strong>Olhy Tiny Tunnel</strong>
+          <span>message broker</span>
+        </div>
+      </div>
+      <h1>Acesso ao console</h1>
+      <p class="muted">Informe uma chave de API com papel <code>admin</code> ou <code>read</code>. A chave fica apenas neste navegador.</p>
+      <label class="field">
+        <span>Chave de API</span>
+        <input id="login-token" name="token" type="password" autocomplete="off" spellcheck="false" placeholder="tt_..." required>
+      </label>
+      <p id="login-error" class="form-error" hidden></p>
+      <button class="btn primary" type="submit">Entrar</button>
+    </form>
+  </div>
+
+  <div id="app" class="shell" hidden>
+    <aside class="rail">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <div>
+          <strong>Olhy Tiny Tunnel</strong>
+          <span>message broker</span>
+        </div>
+      </div>
+      <nav id="nav" aria-label="Seções">
+        <a href="#/overview" data-nav="overview">Visão geral</a>
+        <a href="#/topics" data-nav="topics">Tópicos</a>
+        <a href="#/groups" data-nav="groups">Grupos</a>
+        <a href="#/keys" data-nav="keys">Chaves de API</a>
+        <a href="#/audit" data-nav="audit">Auditoria</a>
+        <a href="#/server" data-nav="server">Servidor</a>
+      </nav>
+      <div class="rail-foot">
+        <span id="conn-state" class="conn"><span class="dot"></span><span class="conn-label">conectando</span></span>
+        <button id="logout" class="link" type="button">Sair</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="titles">
+          <h1 id="page-title">Visão geral</h1>
+          <p id="page-sub" class="sub"></p>
+        </div>
+        <div class="topbar-actions">
+          <span id="refresh-note" class="muted"></span>
+          <button id="refresh" class="btn ghost" type="button">Atualizar</button>
+        </div>
+      </header>
+      <section id="view" class="view" aria-live="polite"></section>
+    </main>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+  <dialog id="modal" class="modal"></dialog>
+  <script src="/app.js"></script>
+</body>
+</html>

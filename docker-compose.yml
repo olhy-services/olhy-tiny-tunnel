@@ -1,0 +1,27 @@
+name: olhy-tiny-tunnel
+
+services:
+  tinytunnel:
+    build:
+      context: .
+    image: olhy-tinytunnel:dev
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - tt-data:/data
+    environment:
+      TINYTUNNEL_ADDR: ":8080"
+      TINYTUNNEL_DATA_DIR: "/data"
+      TINYTUNNEL_API_KEYS: "${TINYTUNNEL_API_KEYS:-}"
+      TINYTUNNEL_FSYNC: "${TINYTUNNEL_FSYNC:-interval}"
+      TINYTUNNEL_LOG_FORMAT: "json"
+    healthcheck:
+      test: ["CMD", "tinytunnel", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  tt-data:

@@ -1,0 +1,585 @@
+# Referência da API
+
+Versão atual: `v1` (prefixo `/v1`). O console embutido usa exatamente esta API;
+não existe API privilegiada separada.
+
+- Base local: `http://127.0.0.1:8080`
+- Formato: JSON (`application/json`)
+- Autenticação: `Authorization: Bearer <token>` ou `X-API-Key: <token>`
+- Papéis: `read` (1) < `write` (2) < `admin` (3)
+- WebSocket: `GET /v1/ws` (token também aceito via `?token=`)
+
+Quando nenhuma chave está configurada, a autenticação fica desligada e todas as
+requisições recebem o papel `admin` com ator `anonymous`.
+
+## Envelope de erro
+
+Todo erro retorna o mesmo formato:
+
+```json
+{
+  "error": {
+    "code": "not_found",
+    "message": "topic \"pedidos\" not found"
+  }
+}
+```
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| 400 | `invalid_json` | Corpo vazio, JSON inválido ou campo desconhecido. |
+| 400 | `invalid_request` | Valor fora do domínio, offset inválido, lote vazio. |
+| 400 | `offset_out_of_range` | Offset anterior ao menor offset retido. |
+| 401 | `unauthorized` | Token ausente ou inválido. |
+| 403 | `forbidden` | Token válido sem o papel necessário. |
+| 404 | `not_found` | Tópico, grupo, chave ou rota inexistente. |
+| 409 | `already_exists` | Tópico já existe. |
+| 413 | `body_too_large` | Corpo maior que `max_body_bytes`. |
+| 429 | `rate_limited` | Muitas falhas de autenticação do mesmo IP. |
+| 500 | `internal_error` | Falha inesperada (detalhe fica no log). |
+| 503 | `shutting_down` | Broker em encerramento. |
+
+O decoder rejeita campos desconhecidos (`DisallowUnknownFields`). Um typo em
+`max_messsages` falha em vez de ser ignorado.
+
+## Formatos de mensagem
+
+Mensagens têm chave e valor binários. A API aceita duas representações por campo:
+
+| Campo de entrada | Uso |
+|---|---|
+| `key` / `value` | Texto UTF-8. |
+| `key_base64` / `value_base64` | Bytes arbitrários em base64 padrão. |
+
+Na resposta, o broker preenche `key`/`value` quando o conteúdo é UTF-8 válido e
+`key_base64`/`value_base64` caso contrário. Nunca os dois para o mesmo campo.
+
+Um header é `{"key":"nome","value":"valor"}`. Limites: 100 headers por mensagem,
+chave de header até 1 KiB, valor até 64 KiB.
+
+---
+
+## Saúde e metadados
+
+### `GET /healthz` — público
+
+```json
+{
+  "status": "ok",
+  "version": "dev",
+  "uptime_seconds": 42
+}
+```
+
+### `GET /metrics` — `read`
+
+Texto no formato Prometheus (`text/plain; version=0.0.4`). Ver a lista de
+métricas no [README](../README.md#observabilidade).
+
+### `GET /v1/server` — `read`
+
+Informações completas do processo, limites efetivos e métricas.
+
+```json
+{
+  "version": "dev",
+  "uptime_seconds": 42,
+  "started_at": "2026-12-05T22:00:00Z",
+  "data_dir": "./data",
+  "auth_enabled": true,
+  "topics": 2,
+  "partitions": 5,
+  "groups": 1,
+  "messages": 120,
+  "bytes": 40960,
+  "metrics": {
+    "published_total": 120,
+    "published_bytes_total": 40960,
+    "consumed_total": 100,
+    "acked_total": 100,
+    "redelivered_total": 0,
+    "dropped_total": 0,
+    "dlq_total": 0,
+    "publish_errors_total": 0,
+    "consume_errors_total": 0,
+    "http_requests_total": 512
+  },
+  "limits": {
+    "max_message_bytes": 8388608,
+    "max_batch": 1000,
+    "visibility_timeout_ms": 30000,
+    "max_attempts": 5,
+    "session_timeout_ms": 30000,
+    "default_partitions": 4,
+    "default_retention_ms": 604800000,
+    "auto_create_topics": true,
+    "fsync": "interval"
+  }
+}
+```
+
+### `GET /v1/stats` — `read`
+
+Mesmo conteúdo de `broker.Stats`: `version`, `uptime_seconds`, `started_at`,
+`topics`, `partitions`, `groups`, `messages`, `bytes`, `metrics`, `data_dir`.
+
+---
+
+## Tópicos
+
+### `GET /v1/topics` — `read`
+
+```json
+{ "topics": [ /* TopicStats */ ] }
+```
+
+### `POST /v1/topics` — `write`
+
+```json
+{
+  "name": "pedidos",
+  "partitions": 4,
+  "retention_ms": 604800000,
+  "retention_bytes": 0,
+  "segment_bytes": 134217728
+}
+```
+
+Todos os campos, exceto `name`, são opcionais e herdam os defaults do broker.
+`retention_ms` e `retention_bytes` aceitam `0` para "sem limite"; `segment_bytes`
+mínimo é 1 MiB. Cria também `<name>.dlq` com uma partição e a mesma retenção.
+
+Resposta `201` com `TopicStats`:
+
+```json
+{
+  "meta": {
+    "name": "pedidos",
+    "partitions": 4,
+    "retention_ms": 604800000,
+    "retention_bytes": 0,
+    "segment_bytes": 134217728,
+    "created_at": "2026-12-05T22:00:00Z"
+  },
+  "messages": 0,
+  "bytes": 0,
+  "partitions": [
+    {
+      "partition": 0,
+      "oldest_offset": 0,
+      "next_offset": 0,
+      "messages": 0,
+      "bytes": 0,
+      "segments": 0
+    }
+  ],
+  "groups": 0,
+  "dlq": "pedidos.dlq"
+}
+```
+
+### `GET /v1/topics/{topic}` — `read`
+
+Retorna `TopicStats`. `404` se o tópico não existir.
+
+### `PATCH /v1/topics/{topic}` — `admin`
+
+```json
+{ "retention_ms": 86400000, "retention_bytes": 1073741824 }
+```
+
+Informe pelo menos um dos campos. Retorna `TopicStats` atualizado. A mudança vale
+para os segmentos seguintes; a retenção é aplicada pelo janitor.
+
+### `DELETE /v1/topics/{topic}` — `admin`
+
+Remove o tópico, as mensagens em disco, os grupos associados e a DLQ.
+Resposta `204`.
+
+### `POST /v1/topics/{topic}/purge` — `admin`
+
+Remove as mensagens retidas sem resetar offsets nem apagar grupos. Offsets
+continuam avançando. Resposta `200` com `TopicStats` atualizado.
+
+---
+
+## Publicação
+
+### `POST /v1/topics/{topic}/messages` — `write`
+
+```json
+{
+  "messages": [
+    {
+      "key": "pedido-42",
+      "value": "{\"id\":42,\"status\":\"criado\"}",
+      "headers": [{ "key": "source", "value": "erp" }],
+      "timestamp": "2026-12-05T22:00:00Z",
+      "partition": 2
+    }
+  ]
+}
+```
+
+- `messages`: 1 a `max_batch` (padrão 1000).
+- `partition`: opcional; se omitido, usa hash da chave ou round-robin.
+- `timestamp`: opcional; o broker preenche com o horário atual (UTC) se ausente.
+- Se o tópico não existir e `auto_create_topics=true`, ele é criado com os
+  defaults.
+
+Resposta `201`:
+
+```json
+{ "published": [{ "partition": 2, "offset": 17 }] }
+```
+
+Os offsets são atribuídos na ordem do lote dentro de cada partição.
+
+---
+
+## Leitura direta
+
+### `GET /v1/topics/{topic}/messages` — `read`
+
+Query string:
+
+| Parâmetro | Default | Descrição |
+|---|---|---|
+| `partition` | `0` | Partição a ler. |
+| `offset` | `earliest` | `earliest`, `latest` ou número não negativo. |
+| `limit` | `50` | 1 a 1000 mensagens. |
+
+```json
+{
+  "topic": "pedidos",
+  "partition": 0,
+  "messages": [
+    {
+      "topic": "pedidos",
+      "partition": 0,
+      "offset": 17,
+      "timestamp": "2026-12-05T22:00:00Z",
+      "key": "pedido-42",
+      "value": "{\"id\":42}",
+      "headers": [{ "key": "source", "value": "erp" }]
+    }
+  ],
+  "next_offset": 18
+}
+```
+
+Leitura direta não altera offsets de grupo. Serve para inspeção e replay manual.
+Use `next_offset` como próximo `offset` para paginar.
+
+---
+
+## Consumo com grupo
+
+### `POST /v1/topics/{topic}/consume` — `read`
+
+```json
+{
+  "group": "billing",
+  "consumer": "worker-1",
+  "max_messages": 10,
+  "max_wait_ms": 5000,
+  "partition": null
+}
+```
+
+| Campo | Default | Descrição |
+|---|---|---|
+| `group` | obrigatório | Nome do grupo (`[a-zA-Z0-9][a-zA-Z0-9._-]{0,190}`). |
+| `consumer` | obrigatório | ID do consumidor (`[a-zA-Z0-9][a-zA-Z0-9._:@-]{0,190}`). |
+| `max_messages` | `10` | 1 a 1000. |
+| `max_wait_ms` | `0` | 0 a 30000. Long polling. |
+| `partition` | `null` | Se informado, restringe a leitura àquela partição (sem atribuição de grupo). |
+
+O grupo é criado no primeiro consume. Se não houver mensagens, a chamada segura
+até `max_wait_ms` e retorna `200` com lista vazia.
+
+```json
+{
+  "messages": [
+    {
+      "topic": "pedidos",
+      "partition": 0,
+      "offset": 17,
+      "timestamp": "2026-12-05T22:00:00Z",
+      "key": "pedido-42",
+      "value": "{\"id\":42}",
+      "headers": [],
+      "attempts": 1
+    }
+  ],
+  "partitions": [0, 2],
+  "lag": 3
+}
+```
+
+- `partitions`: partições atribuídas a este consumidor no momento.
+- `lag`: mensagens da atribuição que ainda **não foram entregues**. Não é o
+  `total_lag` do grupo; ver a diferença abaixo.
+- `attempts`: número de tentativas daquela mensagem.
+
+As mensagens retornadas ficam **in-flight** até `ack`, `nack` ou o visibility
+timeout. Um consumidor que não confirma volta a receber as mesmas mensagens.
+
+### `POST /v1/topics/{topic}/groups/{group}/ack` — `read`
+
+```json
+{ "partition": 0, "offsets": [17, 18, 19] }
+```
+
+```json
+{ "partition": 0, "committed_offset": 20 }
+```
+
+O offset comprometido é o maior offset contíguo confirmado. Ack de um offset que
+não está in-flight retorna `400`.
+
+### `POST /v1/topics/{topic}/groups/{group}/nack` — `read`
+
+```json
+{ "partition": 0, "offsets": [17], "requeue": true }
+```
+
+- `requeue=true`: devolve para entrega (se ainda houver tentativas).
+- `requeue=false`: envia direto para `<topic>.dlq`.
+- Se as tentativas esgotarem (`max_attempts`), vai para a DLQ.
+
+Resposta igual ao ack, com `committed_offset`.
+
+### `POST /v1/topics/{topic}/groups/{group}/reset` — `admin`
+
+```json
+{ "partition": 0, "offset": "earliest" }
+```
+
+- `offset`: `earliest`, `latest` ou número não negativo.
+- `partition`: opcional; ausente reseta todas.
+
+Retorna `GroupStats` atualizado (ou `{"status":"reset"}` se o grupo sumir durante
+a operação).
+
+### `GET /v1/groups` — `read`
+
+Todos os grupos de todos os tópicos: `{"groups":[/* GroupStats */]}`.
+
+### `GET /v1/topics/{topic}/groups` — `read`
+
+Grupos de um tópico: `{"groups":[/* GroupStats */]}`.
+
+### `GET /v1/topics/{topic}/groups/{group}` — `read`
+
+```json
+{
+  "name": "billing",
+  "topic": "pedidos",
+  "members": [
+    { "id": "worker-1", "last_seen": "2026-12-05T22:00:05Z" }
+  ],
+  "partitions": [
+    {
+      "partition": 0,
+      "consumer": "worker-1",
+      "committed_offset": 20,
+      "delivered_offset": 23,
+      "next_offset": 30,
+      "inflight": 2,
+      "lag": 10
+    }
+  ],
+  "total_lag": 10,
+  "inflight": 2,
+  "pending_redeliveries": 0
+}
+```
+
+`total_lag` = `next_offset - committed_offset` (definição clássica).
+`lag` por partição na resposta de consume = mensagens ainda não entregues.
+
+### `DELETE /v1/topics/{topic}/groups/{group}` — `admin`
+
+Remove o grupo e seus offsets. Resposta `204`.
+
+---
+
+## Chaves de API
+
+### `GET /v1/keys` — `admin`
+
+```json
+{
+  "keys": [
+    {
+      "id": "env-1",
+      "name": "environment",
+      "role": "admin",
+      "prefix": "admin-loca",
+      "created_at": "0001-01-01T00:00:00Z",
+      "source": "env"
+    },
+    {
+      "id": "9f2c1a0b7d3e4f56",
+      "name": "billing-worker",
+      "role": "write",
+      "prefix": "tt_AbCdEf",
+      "created_at": "2026-12-05T22:00:00Z",
+      "source": "api"
+    }
+  ],
+  "auth_model": "bearer"
+}
+```
+
+Chaves de ambiente mostram apenas papel e prefixo; o token nunca é retornado.
+O hash SHA-256 não aparece na API.
+
+### `POST /v1/keys` — `admin`
+
+```json
+{ "name": "billing-worker", "role": "write" }
+```
+
+`role` default é `write`. Resposta `201`:
+
+```json
+{
+  "key": {
+    "id": "9f2c1a0b7d3e4f56",
+    "name": "billing-worker",
+    "role": "write",
+    "prefix": "tt_AbCdEf",
+    "created_at": "2026-12-05T22:00:00Z",
+    "source": "api"
+  },
+  "token": "tt_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+}
+```
+
+O `token` é exibido **uma única vez**. Guarde-o antes de fechar a resposta.
+
+### `DELETE /v1/keys/{id}` — `admin`
+
+Revoga uma chave dinâmica. Chaves de ambiente não podem ser revogadas pela API.
+Resposta `204`.
+
+---
+
+## Auditoria
+
+### `GET /v1/audit` — `admin`
+
+Query string `limit` (1 a 1000, default 100).
+
+```json
+{
+  "entries": [
+    {
+      "time": "2026-12-05T22:00:00Z",
+      "actor": "key:billing-worker",
+      "role": "write",
+      "action": "topic.create",
+      "target": "pedidos",
+      "remote": "10.0.0.10",
+      "detail": "partitions=4"
+    }
+  ]
+}
+```
+
+Ações registradas: `topic.create`, `topic.update`, `topic.delete`, `topic.purge`,
+`group.delete`, `group.reset`, `key.create`, `key.delete`.
+
+---
+
+## Protocolo WebSocket
+
+`GET /v1/ws` aceita token via `Authorization` ou `?token=`. Browsers não
+conseguem definir header no handshake, por isso o token por query é permitido.
+A query string é omitida dos logs de acesso.
+
+### Eventos
+
+| `type` | Direção | Campos |
+|---|---|---|
+| `ready` | servidor | — |
+| `subscribe` | cliente | `topic`, `group`, `consumer`, `max_messages`, `wait_ms` |
+| `subscribed` | servidor | `topic`, `group` |
+| `unsubscribe` | cliente | — |
+| `unsubscribed` | servidor | — |
+| `messages` | servidor | `topic`, `partitions`, `lag`, `messages[]` |
+| `ack` / `nack` | cliente | `topic`, `group`, `partition`, `offsets[]`, `requeue` |
+| `ack` / `nack` | servidor | `topic`, `partition`, `committed_offset` |
+| `ping` | cliente | — |
+| `pong` | servidor | — |
+| `error` | servidor | `code`, `message` |
+
+O servidor envia `ping` de controle a cada 30 s. O cliente deve responder com
+`pong`; conexões sem atividade por 90 s são fechadas.
+
+### Exemplo
+
+```jsonc
+// → cliente
+{ "type": "subscribe", "topic": "pedidos", "group": "billing", "consumer": "worker-1", "max_messages": 10, "wait_ms": 5000 }
+
+// ← servidor
+{ "type": "subscribed", "topic": "pedidos", "group": "billing" }
+
+// ← servidor
+{
+  "type": "messages",
+  "topic": "pedidos",
+  "partitions": [0, 2],
+  "lag": 3,
+  "messages": [
+    { "topic": "pedidos", "partition": 0, "offset": 17, "timestamp": "2026-12-05T22:00:00Z", "key": "pedido-42", "value": "{\"id\":42}", "headers": [], "attempts": 1 }
+  ]
+}
+
+// → cliente
+{ "type": "ack", "topic": "pedidos", "group": "billing", "partition": 0, "offsets": [17] }
+
+// ← servidor
+{ "type": "ack", "topic": "pedidos", "partition": 0, "committed_offset": 18 }
+```
+
+Após cada lote entregue, a sessão pausa até receber `ack`/`nack` ou até o
+visibility timeout. O WebSocket usa a atribuição de grupo (não aceita
+`partition` fixa no `subscribe`).
+
+O SDK Go expõe esse protocolo em `pkg/client`:
+
+```go
+sub, err := c.Subscribe(ctx, client.ConsumeRequest{
+	Topic: "pedidos", Group: "billing", Consumer: "worker-1",
+	MaxMessages: 10, MaxWait: 5 * time.Second,
+})
+if err != nil {
+	return err
+}
+defer sub.Close()
+
+msgs, lag, err := sub.Next(ctx)
+// ...
+if err := sub.Ack("pedidos", "billing", msgs[0].Partition, msgs[0].Offset); err != nil {
+	return err
+}
+```
+
+---
+
+## Rate limit de autenticação
+
+Falhas de autenticação são contadas por IP. Após 20 falhas em um minuto, novas
+tentativas recebem `429` com `Retry-After: 60`. Sucessos não zeram o contador
+imediatamente; a janela é deslizante por minuto. Esse limite existe para
+dificultar força bruta, não para limitar tráfego legítimo.
+
+## Idempotência
+
+O broker não oferece chave de idempotência. Reenviar o mesmo publish grava uma
+nova mensagem com um novo offset. Idempotência é responsabilidade do consumidor
+(deduplicar por chave de negócio ou por `(tópico, partição, offset)`).

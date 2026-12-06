@@ -1,0 +1,9 @@
+.git
+.github
+bin
+data
+coverage.out
+*.test
+*.swp
+.DS_Store
+.env

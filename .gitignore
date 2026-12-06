@@ -1,0 +1,25 @@
+# Binários
+/bin/
+/tinytunnel
+*.exe
+
+# Dados locais do broker
+/data/
+*.log
+*.index
+
+# Cobertura e artefatos de teste
+coverage.out
+*.test
+*.prof
+
+# Ambiente
+.env
+.env.*
+!.env.example
+
+# Editores e sistema
+.DS_Store
+.idea/
+.vscode/
+*.swp

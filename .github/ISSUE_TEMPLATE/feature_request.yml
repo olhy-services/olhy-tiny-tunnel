@@ -1,0 +1,54 @@
+name: Feature request
+description: Propor uma capacidade nova ou uma mudança de comportamento
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Mudanças de protocolo, formato em disco ou semântica de entrega precisam de um ADR em `docs/adr/` antes do código.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema
+      description: Que problema você tem hoje? Descreva o caso de uso, não só a solução.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposta
+      description: Como você imagina a solução? Inclua API, comportamento e alternativas.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas consideradas
+      description: O que mais resolve o problema hoje (outro broker, script, workaround)?
+    validations:
+      required: false
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Escopo
+      options:
+        - API/HTTP
+        - WebSocket
+        - Armazenamento/retenção
+        - Consumer groups/entrega
+        - Console
+        - CLI/SDK
+        - Operação/deploy
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: breaking
+    attributes:
+      label: Compatibilidade
+      options:
+        - label: Esta mudança quebra o contrato atual (protocolo, formato em disco ou API)

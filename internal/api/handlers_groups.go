@@ -1,0 +1,134 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+
+	"github.com/olhy-services/olhy-tiny-tunnel/internal/broker"
+)
+
+type groupListResponse struct {
+	Groups []broker.GroupStats `json:"groups"`
+}
+
+func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, groupListResponse{Groups: s.broker.ListGroups("")})
+}
+
+func (s *Server) listTopicGroups(w http.ResponseWriter, r *http.Request) {
+	topic := r.PathValue("topic")
+	if _, err := s.broker.GetTopic(topic); err != nil {
+		s.writeBrokerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, groupListResponse{Groups: s.broker.ListGroups(topic)})
+}
+
+func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
+	topic := r.PathValue("topic")
+	group := r.PathValue("group")
+	st, err := s.broker.GetGroup(group, topic)
+	if err != nil {
+		s.writeBrokerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
+	topic := r.PathValue("topic")
+	group := r.PathValue("group")
+	if err := s.broker.DeleteGroup(group, topic); err != nil {
+		s.writeBrokerError(w, err)
+		return
+	}
+	s.record(r, "group.delete", group, "topic="+topic)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type ackRequest struct {
+	Partition int     `json:"partition"`
+	Offsets   []int64 `json:"offsets"`
+}
+
+type ackResponse struct {
+	Partition       int   `json:"partition"`
+	CommittedOffset int64 `json:"committed_offset"`
+}
+
+func (s *Server) ack(w http.ResponseWriter, r *http.Request) {
+	topic := r.PathValue("topic")
+	group := r.PathValue("group")
+	var req ackRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if len(req.Offsets) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "offsets cannot be empty")
+		return
+	}
+	commit, err := s.broker.Ack(group, topic, req.Partition, req.Offsets)
+	if err != nil {
+		s.writeBrokerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ackResponse{Partition: req.Partition, CommittedOffset: commit})
+}
+
+type nackRequest struct {
+	Partition int     `json:"partition"`
+	Offsets   []int64 `json:"offsets"`
+	Requeue   bool    `json:"requeue"`
+}
+
+func (s *Server) nack(w http.ResponseWriter, r *http.Request) {
+	topic := r.PathValue("topic")
+	group := r.PathValue("group")
+	var req nackRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if len(req.Offsets) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "offsets cannot be empty")
+		return
+	}
+	commit, err := s.broker.Nack(group, topic, req.Partition, req.Offsets, req.Requeue)
+	if err != nil {
+		s.writeBrokerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ackResponse{Partition: req.Partition, CommittedOffset: commit})
+}
+
+type resetGroupRequest struct {
+	Partition *int   `json:"partition"`
+	Offset    string `json:"offset"`
+}
+
+func (s *Server) resetGroup(w http.ResponseWriter, r *http.Request) {
+	topic := r.PathValue("topic")
+	group := r.PathValue("group")
+	var req resetGroupRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Offset == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "offset is required (earliest, latest or a number)")
+		return
+	}
+	if err := s.broker.ResetGroup(group, topic, req.Partition, req.Offset); err != nil {
+		s.writeBrokerError(w, err)
+		return
+	}
+	target := group
+	if req.Partition != nil {
+		target = fmt.Sprintf("%s partition %d", group, *req.Partition)
+	}
+	s.record(r, "group.reset", target, "offset="+req.Offset)
+	st, err := s.broker.GetGroup(group, topic)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "reset"})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
