@@ -42,6 +42,8 @@ existente: o protocolo é dele, documentado em [`docs/API.md`](docs/API.md).
   dinâmicas persistidas como hash SHA-256 e diário de auditoria.
 - Console embutido (HTML/CSS/JS puro, `go:embed`) para criar tópicos, publicar,
   ler, consumir, inspecionar grupos, gerenciar chaves e ver a auditoria.
+- Telemetria curta no console: taxas de publicação/consumo/HTTP, latência p95 e
+  disco livre, amostrados na leitura — sem goroutine de fundo.
 - `/metrics` no formato Prometheus e `/healthz` público.
 - SDK Go em `pkg/client` e CLI `tinytunnel` no mesmo binário.
 
@@ -184,6 +186,7 @@ broker particionado.
 | `internal/broker` | Tópicos, partições, publish/read, consumer groups, atribuição, ack/nack, DLQ, offsets e métricas. |
 | `internal/auth` | Chaves de API de ambiente e dinâmicas, hash SHA-256, papéis, comparação em tempo constante. |
 | `internal/audit` | Diário append-only das ações administrativas, com os últimos N registros em memória. |
+| `internal/telemetry` | Janela curta de taxas, latência HTTP e disco livre para o console, amostrada na leitura. |
 | `internal/api` | Superfície HTTP e WebSocket, middlewares de auth/CORS/headers/log, handlers e envelopes de erro. |
 | `internal/web` | Console embutido via `go:embed` (HTML, CSS e JS sem build). |
 | `pkg/client` | SDK Go (HTTP e WebSocket) usado pela CLI e disponível para aplicações. |
@@ -296,7 +299,8 @@ fica em `localStorage` na chave `tt.token`.
 
 Telas:
 
-- **Visão geral**: tópicos, partições, grupos, mensagens, bytes e métricas do broker.
+- **Visão geral**: tópicos, partições, grupos, mensagens, bytes, métricas do broker
+  e a faixa de atividade (taxas, p95 e disco livre) dos últimos 15 minutos.
 - **Tópicos**: criação, detalhe por partição, publicação, leitura por offset,
   purge, alteração de retenção e exclusão.
 - **Grupos**: membros, atribuição, inflight, lag, reset de offset e exclusão.
@@ -320,6 +324,7 @@ A referência completa, com corpos, respostas e exemplos, está em
 | `GET` | `/metrics` | read |
 | `GET` | `/v1/server` | read |
 | `GET` | `/v1/stats` | read |
+| `GET` | `/v1/telemetry` | read |
 | `GET` | `/v1/topics` | read |
 | `POST` | `/v1/topics` | write |
 | `GET` | `/v1/topics/{topic}` | read |
@@ -554,8 +559,14 @@ Para reportar vulnerabilidades, siga [`SECURITY.md`](SECURITY.md).
   `tinytunnel_stored_messages`, `tinytunnel_stored_bytes`
 
 `GET /healthz` é público e devolve status, versão e uptime. Os logs são
-estruturados (`slog`), em JSON por padrão, com nível configurável. O console
-consome `/v1/server` para montar a visão geral.
+estruturados (`slog`), em JSON por padrão, com nível configurável.
+
+`GET /v1/telemetry` (role `read`) devolve a janela curta do console: até 180
+amostras de 5 s com taxas de publicação, consumo, bytes e HTTP, quantis de
+latência (p50/p95/p99) e espaço livre no volume de dados. A amostra é registrada
+na própria leitura, então broker ocioso não paga por telemetria; com menos de
+duas amostras o console mostra o estado de coleta em vez de zero. A decisão está
+em [`docs/adr/0007`](docs/adr/0007-telemetria-amostrada-na-leitura.md).
 
 ---
 
@@ -620,12 +631,11 @@ Limitações atuais, assumidas de propósito:
 - **Sem quotas** por cliente ou tópico.
 - **Sem autenticação mútua TLS** nem integração com OIDC.
 - **Sem schema registry** (a mensagem é bytes com headers).
-- **Sem console de métricas histórico**: o console mostra estado atual; histórico
-  de longo prazo é papel do Prometheus.
+- **Histórico curto no console**: a telemetria cobre até 15 minutos, amostrados
+  enquanto alguém lê; histórico de longo prazo é papel do Prometheus.
 
 Roadmap em discussão (nada aqui é promessa):
 
-- telemetria no console com séries curtas em memória;
 - reconexão automática no SDK Go;
 - `HEAD`/`OPTIONS` completos para CORS;
 - mais testes de caos em recuperação de segmento;
@@ -664,6 +674,7 @@ A suíte de testes cobre:
 - papéis de autenticação e chaves dinâmicas;
 - purge e continuidade de offsets;
 - protocolo WebSocket de consumo;
+- telemetria (amostragem, taxas, ring buffer e quantis da latência);
 - validação de entrada, health, server info, métricas e 404 JSON;
 - recuperação do logstore e semântica de grupos.
 

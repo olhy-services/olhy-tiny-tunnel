@@ -520,3 +520,60 @@ func TestNotFoundRoute(t *testing.T) {
 		t.Fatal("404 response has no error code")
 	}
 }
+
+func TestTelemetryEndpoint(t *testing.T) {
+	e := newEnv(t, nil)
+	publish(t, e, "telemetry", "a", "b")
+
+	var out struct {
+		GeneratedAt time.Time `json:"generated_at"`
+		Samples     []struct {
+			Time time.Time `json:"time"`
+		} `json:"samples"`
+		Counters struct {
+			Published uint64 `json:"published_total"`
+		} `json:"counters"`
+		Gauges struct {
+			Topics int `json:"topics"`
+		} `json:"gauges"`
+		HTTP struct {
+			RequestsTotal uint64  `json:"requests_total"`
+			P95MS         float64 `json:"p95_ms"`
+		} `json:"http"`
+		Disk struct {
+			Path      string `json:"path"`
+			Available bool   `json:"available"`
+		} `json:"disk"`
+	}
+	status := e.do(t, http.MethodGet, "/v1/telemetry", "", nil, &out)
+	if status != http.StatusOK {
+		t.Fatalf("telemetry status = %d", status)
+	}
+	if out.GeneratedAt.IsZero() {
+		t.Fatal("generated_at is zero")
+	}
+	if len(out.Samples) != 1 {
+		t.Fatalf("samples = %d, want 1", len(out.Samples))
+	}
+	if out.Counters.Published != 2 {
+		t.Fatalf("published = %d, want 2", out.Counters.Published)
+	}
+	if out.Gauges.Topics < 1 {
+		t.Fatalf("topics gauge = %d, want >= 1", out.Gauges.Topics)
+	}
+	if out.HTTP.RequestsTotal == 0 {
+		t.Fatal("http requests_total = 0")
+	}
+	if out.Disk.Path == "" {
+		t.Fatal("disk path is empty")
+	}
+
+	// A second read within the interval must not append a sample.
+	status = e.do(t, http.MethodGet, "/v1/telemetry", "", nil, &out)
+	if status != http.StatusOK {
+		t.Fatalf("telemetry status = %d", status)
+	}
+	if len(out.Samples) != 1 {
+		t.Fatalf("samples after immediate read = %d, want 1", len(out.Samples))
+	}
+}

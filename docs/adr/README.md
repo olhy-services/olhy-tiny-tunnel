@@ -29,6 +29,7 @@ próxima pessoa vai relitigar.
 | [0004](0004-chaves-de-api-com-papeis.md) | Chaves de API com papéis e hash em repouso | aceito |
 | [0005](0005-single-node-primeiro.md) | Single-node primeiro; cluster fora do escopo | aceito |
 | [0006](0006-console-embutido-sem-build.md) | Console embutido sem etapa de build | aceito |
+| [0007](0007-telemetria-amostrada-na-leitura.md) | Telemetria amostrada na leitura, sem goroutine | aceito |
 
 ## Como propor
 

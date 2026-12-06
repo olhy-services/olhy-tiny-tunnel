@@ -65,6 +65,17 @@
     if (isNaN(d.getTime())) return "—";
     return d.toLocaleTimeString("pt-BR");
   };
+  const fmtRate = (v) => Number(v || 0).toLocaleString("pt-BR", { maximumFractionDigits: Math.abs(Number(v || 0)) >= 100 ? 0 : 1 });
+  const fmtLatency = (ms) => {
+    ms = Number(ms || 0);
+    if (!ms) return "—";
+    return ms.toLocaleString("pt-BR", { maximumFractionDigits: ms < 10 ? 2 : 1 }) + " ms";
+  };
+  const fmtWindow = (seconds) => {
+    seconds = Number(seconds || 0);
+    if (seconds >= 60) return Math.round(seconds / 60) + " min";
+    return seconds + " s";
+  };
 
   function esc(value) {
     return String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, (c) => ({
@@ -261,7 +272,13 @@
   /* ---------- overview ---------- */
 
   async function renderOverview() {
-    const data = await api("/v1/server");
+    const [data, tel] = await Promise.all([
+      api("/v1/server"),
+      api("/v1/telemetry").catch((err) => {
+        if (err.status === 401) throw err;
+        return null;
+      }),
+    ]);
     state.server = data;
     const m = data.metrics || {};
     setHeader("Visão geral", "Broker " + data.version + " · " + data.data_dir);
@@ -275,6 +292,8 @@
       stat("Consumidas", fmtInt(m.consumed_total), fmtInt(m.acked_total) + " confirmadas"),
       stat("Uptime", fmtDuration(data.uptime_seconds), "desde " + fmtDate(data.started_at)),
       "</div>",
+
+      activityPanel(tel),
 
       '<div class="panel"><div class="panel-head"><h2>Saúde do broker</h2><span class="meta">' +
       (data.auth_enabled ? "autenticação ativa" : "acesso aberto — configure TINYTUNNEL_API_KEYS") + "</span></div>" +
@@ -312,6 +331,78 @@
 
   function kv(label, value) {
     return "<dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd>";
+  }
+
+  function sparkline(values, label) {
+    if (!values || values.length < 2) return "";
+    const w = 220;
+    const h = 44;
+    const max = Math.max.apply(null, values.concat([0.000001]));
+    const step = w / (values.length - 1);
+    const points = values.map((v, i) => {
+      const x = i * step;
+      const y = h - 3 - (Math.max(0, v) / max) * (h - 6);
+      return x.toFixed(1) + "," + y.toFixed(1);
+    }).join(" ");
+    return '<svg class="spark" viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none" role="img" aria-label="' +
+      esc(label) + '"><polyline points="' + points + '"/></svg>';
+  }
+
+  function activityPanel(tel) {
+    const head = '<div class="panel-head"><h2>Atividade</h2><span class="meta">' +
+      (tel
+        ? "amostra a cada " + fmtWindow(tel.interval_seconds) + " · janela de " + fmtWindow(tel.window_seconds)
+        : "telemetria indisponível") +
+      "</span></div>";
+    if (!tel) {
+      return '<div class="panel">' + head + '<div class="panel-body">' +
+        empty("Sem dados de telemetria", "O endpoint /v1/telemetry não respondeu.") + "</div></div>";
+    }
+
+    const samples = tel.samples || [];
+    const rates = tel.rates || {};
+    const http = tel.http || {};
+    const disk = tel.disk || {};
+    const enough = samples.length >= 2;
+    const rate = (v) => (enough ? fmtRate(v) + "/s" : "—");
+    const series = (key) => samples.map((s) => Number(s[key] || 0));
+
+    const stats = [
+      stat("Publicação", rate(rates.published_per_second), enough ? "mensagens/s" : "aguardando segunda amostra"),
+      stat("Consumo", rate(rates.consumed_per_second), enough ? "mensagens/s" : "aguardando segunda amostra"),
+      stat("Tráfego", enough ? fmtBytes(rates.bytes_per_second) + "/s" : "—", "bytes publicados/s"),
+      stat("HTTP", rate(rates.http_per_second), "requisições/s"),
+      stat("Latência p95", fmtLatency(http.p95_ms),
+        "p50 " + fmtLatency(http.p50_ms) + " · p99 " + fmtLatency(http.p99_ms)),
+    ].join("");
+
+    const charts = enough
+      ? '<div class="spark-grid">' +
+        '<div class="spark-cell"><div class="spark-label">Publicação/s</div>' +
+        sparkline(series("published_per_second"), "Publicação por segundo") + "</div>" +
+        '<div class="spark-cell"><div class="spark-label">Consumo/s</div>' +
+        sparkline(series("consumed_per_second"), "Consumo por segundo") + "</div>" +
+        '<div class="spark-cell"><div class="spark-label">HTTP/s</div>' +
+        sparkline(series("http_per_second"), "Requisições HTTP por segundo") + "</div>" +
+        "</div>"
+      : '<p class="hint" style="margin-top:12px">A primeira amostra foi registrada. As taxas e as séries aparecem a partir da próxima leitura (a cada ' +
+        fmtWindow(tel.interval_seconds) + "), sem dados inventados.</p>";
+
+    let diskHtml;
+    if (disk.available) {
+      const used = Math.max(0, Math.min(100, Number(disk.used_percent) || 0));
+      const tone = used >= 95 ? " bad" : used >= 85 ? " warn" : "";
+      diskHtml = '<div class="disk-row"><div><div class="spark-label">Disco de dados</div>' +
+        '<div class="small muted">' + fmtBytes(disk.free_bytes) + " livres de " + fmtBytes(disk.total_bytes) + "</div></div>" +
+        '<div class="meter' + tone + '" role="img" aria-label="' + esc(used.toFixed(0)) + '% do disco em uso">' +
+        '<span style="width:' + used.toFixed(1) + '%"></span></div></div>';
+    } else {
+      diskHtml = '<p class="hint" style="margin-top:12px">Espaço em disco não está disponível nesta plataforma.</p>';
+    }
+
+    return '<div class="panel">' + head + '<div class="panel-body">' +
+      '<div class="grid-stats">' + stats + "</div>" + charts + diskHtml +
+      "</div></div>";
   }
 
   /* ---------- topics ---------- */
@@ -587,7 +678,7 @@
         '<td class="num">' + fmtInt((m.headers || []).length) + "</td>",
         '<td class="num">' + fmtInt(m.attempts || 0) + "</td>",
         "</tr>",
-      ].join("");
+      ].join(""));
       $("#msg-table").innerHTML = msgs.length
         ? '<div class="table-wrap"><table><thead><tr><th class="num">Offset</th><th>Horário</th><th>Chave</th><th>Valor</th>' +
           '<th class="num">Headers</th><th class="num">Tentativas</th></tr></thead><tbody>' + rows.join("") + "</tbody></table></div>"

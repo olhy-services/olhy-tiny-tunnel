@@ -237,6 +237,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w}
 		next.ServeHTTP(rec, r)
 		s.broker.RecordHTTPRequest()
+		s.sampler.ObserveHTTP(time.Since(start))
 		if rec.status == 0 {
 			rec.status = http.StatusOK
 		}

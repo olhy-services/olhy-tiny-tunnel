@@ -8,6 +8,7 @@ não existe API privilegiada separada.
 - Autenticação: `Authorization: Bearer <token>` ou `X-API-Key: <token>`
 - Papéis: `read` (1) < `write` (2) < `admin` (3)
 - WebSocket: `GET /v1/ws` (token também aceito via `?token=`)
+- Telemetria do console: `GET /v1/telemetry` (janela curta em memória)
 
 Quando nenhuma chave está configurada, a autenticação fica desligada e todas as
 requisições recebem o papel `admin` com ator `anonymous`.
@@ -122,6 +123,87 @@ Informações completas do processo, limites efetivos e métricas.
 
 Mesmo conteúdo de `broker.Stats`: `version`, `uptime_seconds`, `started_at`,
 `topics`, `partitions`, `groups`, `messages`, `bytes`, `metrics`, `data_dir`.
+
+### `GET /v1/telemetry` — `read`
+
+Histórico curto em memória usado pelo console: até 180 amostras de 5 s (15 min).
+A amostragem acontece **na leitura**: a rota registra uma amostra se pelo menos
+5 s se passaram desde a anterior. Broker ocioso não gera trabalho de telemetria.
+
+```json
+{
+  "generated_at": "2026-12-05T22:10:00Z",
+  "interval_seconds": 5,
+  "window_seconds": 30,
+  "samples": [
+    {
+      "time": "2026-12-05T22:09:30Z",
+      "published_per_second": 0,
+      "consumed_per_second": 0,
+      "bytes_per_second": 0,
+      "http_per_second": 0
+    },
+    {
+      "time": "2026-12-05T22:09:35Z",
+      "published_per_second": 2.4,
+      "consumed_per_second": 2,
+      "bytes_per_second": 819.2,
+      "http_per_second": 10.2
+    }
+  ],
+  "counters": {
+    "published_total": 120,
+    "published_bytes_total": 40960,
+    "consumed_total": 100,
+    "acked_total": 100,
+    "redelivered_total": 0,
+    "dropped_total": 0,
+    "dlq_total": 0,
+    "publish_errors_total": 0,
+    "consume_errors_total": 0,
+    "http_requests_total": 512
+  },
+  "gauges": {
+    "topics": 2,
+    "partitions": 5,
+    "groups": 1,
+    "messages": 120,
+    "bytes": 40960
+  },
+  "rates": {
+    "published_per_second": 2.4,
+    "consumed_per_second": 2,
+    "bytes_per_second": 819.2,
+    "http_per_second": 10.2
+  },
+  "http": {
+    "requests": 40,
+    "requests_total": 512,
+    "p50_ms": 1.8,
+    "p95_ms": 4.2,
+    "p99_ms": 9.1,
+    "window_seconds": 30
+  },
+  "disk": {
+    "path": "./data",
+    "total_bytes": 107374182400,
+    "free_bytes": 64424509440,
+    "used_bytes": 42949672960,
+    "used_percent": 40,
+    "available": true
+  }
+}
+```
+
+- `samples`: série retida. A primeira amostra de cada janela não tem taxa (0);
+  taxas precisam de duas amostras.
+- `rates`: delta entre as duas amostras mais recentes; zero enquanto houver menos
+  de duas.
+- `http`: requisições e quantis de latência sobre a janela retida, calculados por
+  histograma fixo em milissegundos. Sem requisições, os quantis são zero.
+- `disk`: lido com `statfs` na hora da chamada. Em plataformas sem suporte,
+  `available` é `false` e os campos numéricos vêm zerados — o console mostra
+  estado vazio em vez de número inventado.
 
 ---
 

@@ -14,6 +14,7 @@ import (
 	"github.com/olhy-services/olhy-tiny-tunnel/internal/auth"
 	"github.com/olhy-services/olhy-tiny-tunnel/internal/broker"
 	"github.com/olhy-services/olhy-tiny-tunnel/internal/config"
+	"github.com/olhy-services/olhy-tiny-tunnel/internal/telemetry"
 	"github.com/olhy-services/olhy-tiny-tunnel/internal/web"
 )
 
@@ -26,6 +27,7 @@ type Server struct {
 	logger   *slog.Logger
 	failures *failureLimiter
 	upgrader websocket.Upgrader
+	sampler  *telemetry.Sampler
 	start    time.Time
 }
 
@@ -58,7 +60,7 @@ func New(cfg config.Config, b *broker.Broker, keys *auth.Manager, auditLog *audi
 			return false
 		},
 	}
-	return &Server{
+	srv := &Server{
 		cfg:      cfg,
 		broker:   b,
 		keys:     keys,
@@ -68,6 +70,35 @@ func New(cfg config.Config, b *broker.Broker, keys *auth.Manager, auditLog *audi
 		upgrader: upgrader,
 		start:    time.Now(),
 	}
+	srv.sampler = telemetry.New(telemetry.Options{
+		Dir: cfg.DataDir,
+		Counters: func() telemetry.Counters {
+			m := b.Metrics()
+			return telemetry.Counters{
+				Published:      m.Published,
+				PublishedBytes: m.PublishedBytes,
+				Consumed:       m.Consumed,
+				Acked:          m.Acked,
+				Redelivered:    m.Redelivered,
+				Dropped:        m.Dropped,
+				DLQ:            m.DLQ,
+				PublishErrors:  m.PublishErrors,
+				ConsumeErrors:  m.ConsumeErrors,
+				HTTPRequests:   m.HTTPRequests,
+			}
+		},
+		Gauges: func() telemetry.Gauges {
+			st := b.Stats()
+			return telemetry.Gauges{
+				Topics:     st.Topics,
+				Partitions: st.Partitions,
+				Groups:     st.Groups,
+				Messages:   st.Messages,
+				Bytes:      st.Bytes,
+			}
+		},
+	})
+	return srv
 }
 
 // Handler returns the complete middleware chain.
@@ -79,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /v1/server", s.guard(config.RoleRead, s.serverInfo))
 	mux.HandleFunc("GET /v1/stats", s.guard(config.RoleRead, s.stats))
+	mux.HandleFunc("GET /v1/telemetry", s.guard(config.RoleRead, s.telemetrySnapshot))
 
 	mux.HandleFunc("GET /v1/topics", s.guard(config.RoleRead, s.listTopics))
 	mux.HandleFunc("POST /v1/topics", s.guard(config.RoleWrite, s.createTopic))
