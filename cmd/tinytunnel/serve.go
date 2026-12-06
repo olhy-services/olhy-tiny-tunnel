@@ -65,6 +65,7 @@ func cmdServe(args []string) error {
 	defaultRetention := fs.Duration("default-retention", time.Duration(cfg.DefaultRetentionMs)*time.Millisecond, "default retention window")
 	visibility := fs.Duration("visibility-timeout", cfg.VisibilityTimeout, "redelivery timeout for unacknowledged messages")
 	maxAttempts := fs.Int("max-attempts", cfg.MaxAttempts, "delivery attempts before dead letter")
+	maxAckPending := fs.Int("max-ack-pending", cfg.MaxAckPending, "in-flight messages per consumer (0 = unlimited)")
 	trustedProxy := fs.Bool("trusted-proxy", cfg.TrustedProxy, "trust X-Forwarded-For from a proxy you control")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -86,6 +87,7 @@ func cmdServe(args []string) error {
 	cfg.DefaultRetentionMs = defaultRetention.Milliseconds()
 	cfg.VisibilityTimeout = *visibility
 	cfg.MaxAttempts = *maxAttempts
+	cfg.MaxAckPending = *maxAckPending
 	cfg.TrustedProxy = *trustedProxy
 	if version != "dev" && cfg.Version == "dev" {
 		cfg.Version = version
@@ -124,9 +126,9 @@ func cmdServe(args []string) error {
 		}
 	}()
 
-	handler := api.New(cfg, b, keys, auditLog, logger).Handler()
+	apiServer := api.New(cfg, b, keys, auditLog, logger)
 	srv := &http.Server{
-		Handler:           handler,
+		Handler:           apiServer.Handler(),
 		ReadTimeout:       cfg.ReadTimeout,
 		ReadHeaderTimeout: cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
@@ -175,6 +177,7 @@ func cmdServe(args []string) error {
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown requested")
+		apiServer.SetDraining()
 	case runErr = <-serveErr:
 		if runErr != nil {
 			logger.Error("http server stopped", "error", runErr)

@@ -30,10 +30,11 @@ func cmdConsume(args []string) error {
 	noAck := fs.Bool("no-ack", false, "deliver without acknowledging (messages redeliver later)")
 	format := fs.String("format", "table", "output format: table, json or raw")
 	ws := fs.Bool("ws", false, "use the WebSocket streaming protocol instead of long polling")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		return fmt.Errorf("usage: tinytunnel consume <topic> --group <name> [flags]")
 	}
 	if *group == "" {
@@ -51,7 +52,7 @@ func cmdConsume(args []string) error {
 		return fmt.Errorf("--format must be table, json or raw")
 	}
 
-	topic := fs.Arg(0)
+	topic := pos[0]
 	req := client.ConsumeRequest{
 		Topic:       topic,
 		Group:       *group,

@@ -68,10 +68,11 @@ func topicsList(args []string) error {
 func topicsInfo(args []string) error {
 	fs := flag.NewFlagSet("topics info", flag.ContinueOnError)
 	r := bindRemote(fs)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		return fmt.Errorf("usage: tinytunnel topics info <topic>")
 	}
 	c, err := r.client()
@@ -80,7 +81,7 @@ func topicsInfo(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *r.timeout)
 	defer cancel()
-	t, err := c.Topic(ctx, fs.Arg(0))
+	t, err := c.Topic(ctx, pos[0])
 	if err != nil {
 		return err
 	}
@@ -119,10 +120,11 @@ func topicsCreate(args []string) error {
 	retention := fs.Duration("retention", 0, "retention window, e.g. 168h (0 uses the broker default)")
 	retentionBytes := fs.Int64("retention-bytes", 0, "retention size in bytes (0 means no size limit)")
 	segmentBytes := fs.Int64("segment-bytes", 0, "segment size in bytes (0 uses the broker default)")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		return fmt.Errorf("usage: tinytunnel topics create <topic> [--partitions N] [--retention 168h]")
 	}
 	var ms *int64
@@ -145,7 +147,7 @@ func topicsCreate(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *r.timeout)
 	defer cancel()
 	t, err := c.CreateTopic(ctx, client.CreateTopicOptions{
-		Name:           fs.Arg(0),
+		Name:           pos[0],
 		Partitions:     *partitions,
 		RetentionMs:    ms,
 		RetentionBytes: rb,
@@ -164,10 +166,11 @@ func topicsCreate(args []string) error {
 func topicsDelete(args []string) error {
 	fs := flag.NewFlagSet("topics rm", flag.ContinueOnError)
 	r := bindRemote(fs)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		return fmt.Errorf("usage: tinytunnel topics rm <topic>")
 	}
 	c, err := r.client()
@@ -176,20 +179,21 @@ func topicsDelete(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *r.timeout)
 	defer cancel()
-	if err := c.DeleteTopic(ctx, fs.Arg(0)); err != nil {
+	if err := c.DeleteTopic(ctx, pos[0]); err != nil {
 		return err
 	}
-	fmt.Printf("deleted %s\n", fs.Arg(0))
+	fmt.Printf("deleted %s\n", pos[0])
 	return nil
 }
 
 func topicsPurge(args []string) error {
 	fs := flag.NewFlagSet("topics purge", flag.ContinueOnError)
 	r := bindRemote(fs)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		return fmt.Errorf("usage: tinytunnel topics purge <topic>")
 	}
 	c, err := r.client()
@@ -198,10 +202,10 @@ func topicsPurge(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *r.timeout)
 	defer cancel()
-	if err := c.PurgeTopic(ctx, fs.Arg(0)); err != nil {
+	if err := c.PurgeTopic(ctx, pos[0]); err != nil {
 		return err
 	}
-	fmt.Printf("purged %s\n", fs.Arg(0))
+	fmt.Printf("purged %s\n", pos[0])
 	return nil
 }
 

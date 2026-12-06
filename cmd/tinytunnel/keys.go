@@ -94,10 +94,11 @@ func keysCreate(args []string) error {
 func keysDelete(args []string) error {
 	fs := flag.NewFlagSet("keys rm", flag.ContinueOnError)
 	r := bindRemote(fs)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		return fmt.Errorf("usage: tinytunnel keys rm <id>")
 	}
 	c, err := r.client()
@@ -106,9 +107,9 @@ func keysDelete(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *r.timeout)
 	defer cancel()
-	if err := c.DeleteKey(ctx, fs.Arg(0)); err != nil {
+	if err := c.DeleteKey(ctx, pos[0]); err != nil {
 		return err
 	}
-	fmt.Printf("revoked %s\n", fs.Arg(0))
+	fmt.Printf("revoked %s\n", pos[0])
 	return nil
 }

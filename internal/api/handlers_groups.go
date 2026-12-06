@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/olhy-services/olhy-tiny-tunnel/internal/broker"
 )
@@ -79,6 +80,29 @@ type nackRequest struct {
 	Partition int     `json:"partition"`
 	Offsets   []int64 `json:"offsets"`
 	Requeue   bool    `json:"requeue"`
+	DelayMs   int64   `json:"delay_ms"`
+}
+
+// extend renews the visibility timeout of in-flight offsets. It is the HTTP
+// equivalent of an in-progress acknowledgement: useful for work that can take
+// longer than the visibility timeout.
+func (s *Server) extend(w http.ResponseWriter, r *http.Request) {
+	topic := r.PathValue("topic")
+	group := r.PathValue("group")
+	var req ackRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if len(req.Offsets) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "offsets cannot be empty")
+		return
+	}
+	commit, err := s.broker.Extend(group, topic, req.Partition, req.Offsets)
+	if err != nil {
+		s.writeBrokerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ackResponse{Partition: req.Partition, CommittedOffset: commit})
 }
 
 func (s *Server) nack(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +116,11 @@ func (s *Server) nack(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "offsets cannot be empty")
 		return
 	}
-	commit, err := s.broker.Nack(group, topic, req.Partition, req.Offsets, req.Requeue)
+	if req.DelayMs < 0 || req.DelayMs > 3600000 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "delay_ms must be between 0 and 3600000")
+		return
+	}
+	commit, err := s.broker.Nack(group, topic, req.Partition, req.Offsets, req.Requeue, time.Duration(req.DelayMs)*time.Millisecond)
 	if err != nil {
 		s.writeBrokerError(w, err)
 		return

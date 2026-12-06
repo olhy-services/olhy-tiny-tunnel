@@ -67,10 +67,16 @@ chave de header até 1 KiB, valor até 64 KiB.
 ```json
 {
   "status": "ok",
+  "ready": true,
   "version": "dev",
   "uptime_seconds": 42
 }
 ```
+
+Durante o shutdown o processo entra em drenagem **antes** de fechar o listener:
+`GET /healthz` responde `503` com `{"status":"draining","ready":false}`. Um load
+balancer que consulta o endpoint para de mandar tráfego novo antes do corte. O
+endpoint é público e não revela segredos.
 
 ### `GET /metrics` — `read`
 
@@ -103,11 +109,15 @@ Informações completas do processo, limites efetivos e métricas.
     "dlq_total": 0,
     "publish_errors_total": 0,
     "consume_errors_total": 0,
-    "http_requests_total": 512
+    "http_requests_total": 512,
+    "ws_connections": 2,
+    "ws_connections_total": 14,
+    "ws_slow_consumers_total": 0
   },
   "limits": {
     "max_message_bytes": 8388608,
     "max_batch": 1000,
+    "max_ack_pending": 0,
     "visibility_timeout_ms": 30000,
     "max_attempts": 5,
     "session_timeout_ms": 30000,
@@ -404,8 +414,11 @@ até `max_wait_ms` e retorna `200` com lista vazia.
   `total_lag` do grupo; ver a diferença abaixo.
 - `attempts`: número de tentativas daquela mensagem.
 
-As mensagens retornadas ficam **in-flight** até `ack`, `nack` ou o visibility
-timeout. Um consumidor que não confirma volta a receber as mesmas mensagens.
+As mensagens retornadas ficam **in-flight** até `ack`, `nack`, `extend` ou o
+visibility timeout. Um consumidor que não confirma volta a receber as mesmas
+mensagens, com atraso crescente (visibility timeout, 2x, 4x, limitado a 5 min) e
+`attempts` incrementado. Com `TINYTUNNEL_MAX_ACK_PENDING` configurado, o
+consumidor para de receber ao atingir o limite de mensagens em voo.
 
 ### `POST /v1/topics/{topic}/groups/{group}/ack` — `read`
 
@@ -423,14 +436,27 @@ não está in-flight retorna `400`.
 ### `POST /v1/topics/{topic}/groups/{group}/nack` — `read`
 
 ```json
-{ "partition": 0, "offsets": [17], "requeue": true }
+{ "partition": 0, "offsets": [17], "requeue": true, "delay_ms": 5000 }
 ```
 
 - `requeue=true`: devolve para entrega (se ainda houver tentativas).
+- `delay_ms`: opcional; adia a reentrega (máximo de 1 h). Sem ele, a mensagem
+  fica elegível imediatamente.
 - `requeue=false`: envia direto para `<topic>.dlq`.
 - Se as tentativas esgotarem (`max_attempts`), vai para a DLQ.
 
 Resposta igual ao ack, com `committed_offset`.
+
+### `POST /v1/topics/{topic}/groups/{group}/extend` — `read`
+
+```json
+{ "partition": 0, "offsets": [17, 18] }
+```
+
+Renova o visibility timeout das mensagens em voo sem confirmá-las — equivalente
+ao *in-progress* do NATS. Use quando o processamento pode passar do visibility
+timeout. Só aceita offsets que estão in-flight; resposta igual ao ack, com o
+offset comprometido inalterado.
 
 ### `POST /v1/topics/{topic}/groups/{group}/reset` — `admin`
 
@@ -592,8 +618,9 @@ A query string é omitida dos logs de acesso.
 | `unsubscribe` | cliente | — |
 | `unsubscribed` | servidor | — |
 | `messages` | servidor | `topic`, `partitions`, `lag`, `messages[]` |
-| `ack` / `nack` | cliente | `topic`, `group`, `partition`, `offsets[]`, `requeue` |
-| `ack` / `nack` | servidor | `topic`, `partition`, `committed_offset` |
+| `ack` / `nack` | cliente | `topic`, `group`, `partition`, `offsets[]`, `requeue`, `delay_ms` (só nack) |
+| `extend` | cliente | `topic`, `group`, `partition`, `offsets[]` |
+| `ack` / `nack` / `extend` | servidor | `topic`, `partition`, `committed_offset` |
 | `ping` | cliente | — |
 | `pong` | servidor | — |
 | `error` | servidor | `code`, `message` |
@@ -628,9 +655,10 @@ O servidor envia `ping` de controle a cada 30 s. O cliente deve responder com
 { "type": "ack", "topic": "pedidos", "partition": 0, "committed_offset": 18 }
 ```
 
-Após cada lote entregue, a sessão pausa até receber `ack`/`nack` ou até o
-visibility timeout. O WebSocket usa a atribuição de grupo (não aceita
-`partition` fixa no `subscribe`).
+Após cada lote entregue, a sessão pausa até receber `ack`/`nack`/`extend` ou até
+o visibility timeout. `extend` renova o prazo sem confirmar; `nack` aceita
+`delay_ms` para adiar a reentrega. O WebSocket usa a atribuição de grupo (não
+aceita `partition` fixa no `subscribe`).
 
 O SDK Go expõe esse protocolo em `pkg/client`:
 
@@ -646,8 +674,16 @@ defer sub.Close()
 
 msgs, lag, err := sub.Next(ctx)
 // ...
-if err := sub.Ack("pedidos", "billing", msgs[0].Partition, msgs[0].Offset); err != nil {
-	return err
+m := msgs[0]
+switch process(m) {
+case errTransient:
+	// Adiar a reentrega de uma mensagem que falhou por dependência indisponível.
+	return sub.NackWithDelay("pedidos", "billing", m.Partition, 5*time.Second, true, m.Offset)
+case errSlow:
+	// Trabalho que passa do visibility timeout: renovar sem confirmar.
+	return sub.Extend("pedidos", "billing", m.Partition, m.Offset)
+default:
+	return sub.Ack("pedidos", "billing", m.Partition, m.Offset)
 }
 ```
 

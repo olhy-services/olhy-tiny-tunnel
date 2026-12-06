@@ -516,12 +516,21 @@ func (b *Broker) Ack(groupName, topicName string, partition int, offsets []int64
 }
 
 // Nack rejects offsets for a group partition.
-func (b *Broker) Nack(groupName, topicName string, partition int, offsets []int64, requeue bool) (int64, error) {
+func (b *Broker) Nack(groupName, topicName string, partition int, offsets []int64, requeue bool, delay time.Duration) (int64, error) {
 	g, err := b.group(groupName, topicName)
 	if err != nil {
 		return 0, err
 	}
-	return g.Nack(partition, offsets, requeue)
+	return g.Nack(partition, offsets, requeue, delay)
+}
+
+// Extend renews the visibility timeout of in-flight offsets (in-progress).
+func (b *Broker) Extend(groupName, topicName string, partition int, offsets []int64) (int64, error) {
+	g, err := b.group(groupName, topicName)
+	if err != nil {
+		return 0, err
+	}
+	return g.Extend(partition, offsets)
 }
 
 // ResetGroup moves committed offsets.

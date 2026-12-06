@@ -33,7 +33,8 @@ existente: o protocolo é dele, documentado em [`docs/API.md`](docs/API.md).
 
 - Tópicos com partições, offsets monotônicos e chave de particionamento.
 - Consumer groups com offsets no servidor, long polling, visibility timeout,
-  ack/nack e reentrega.
+  ack/nack, extensão de prazo (*in-progress*), reentrega com backoff e limite
+  opcional de mensagens em voo por consumidor.
 - Dead letter topic automático por tópico (`<topico>.dlq`), terminal.
 - Retenção por tempo e/ou tamanho, com remoção de segmentos antigos sem parar a escrita.
 - Fsync configurável (`always`, `interval`, `never`) e recuperação de cauda
@@ -44,8 +45,10 @@ existente: o protocolo é dele, documentado em [`docs/API.md`](docs/API.md).
   ler, consumir, inspecionar grupos, gerenciar chaves e ver a auditoria.
 - Telemetria curta no console: taxas de publicação/consumo/HTTP, latência p95 e
   disco livre, amostrados na leitura — sem goroutine de fundo.
-- `/metrics` no formato Prometheus e `/healthz` público.
-- SDK Go em `pkg/client` e CLI `tinytunnel` no mesmo binário.
+- `/metrics` no formato Prometheus (contadores, gauges de WebSocket e histograma
+  de latência HTTP) e `/healthz` público, que responde `503` durante o shutdown.
+- SDK Go em `pkg/client` e CLI `tinytunnel` no mesmo binário, com `bench` para
+  medir vazão e latência de publicação.
 
 ## O que ele não é
 
@@ -207,10 +210,12 @@ broker particionado.
 1. O consumidor chama `POST /v1/topics/{topic}/consume` (ou abre `/v1/ws`).
 2. O broker registra/atualiza o membro no grupo e calcula quais partições são dele.
 3. Mensagens não entregues são lidas a partir do cursor de entrega da partição.
-4. Cada mensagem fica **in-flight** até `ack`, `nack` ou o visibility timeout.
-5. `ack` avança o offset comprometido; `nack` devolve para reentrega ou manda para a DLQ.
-6. Sem `ack` dentro do timeout, a mensagem volta a ser entregue e o contador de
-   tentativas aumenta. Ao atingir `max_attempts`, vai para `<topico>.dlq`.
+4. Cada mensagem fica **in-flight** até `ack`, `nack`, `extend` ou o visibility timeout.
+5. `ack` avança o offset comprometido; `nack` devolve para reentrega (com atraso
+   opcional) ou manda para a DLQ; `extend` renova o prazo sem confirmar.
+6. Sem `ack` dentro do timeout, a mensagem volta a ser entregue, o contador de
+   tentativas aumenta e a espera entre tentativas cresce (2x, até 5 min). Ao
+   atingir `max_attempts`, vai para `<topico>.dlq`.
 
 O consumo é **at-least-once**. Um consumidor pode receber a mesma mensagem mais
 de uma vez se cair antes do `ack`; por isso o consumidor precisa ser idempotente.
@@ -260,10 +265,16 @@ O janitor roda a cada segundo e aplica a retenção. O log de offset comprometid
 | Situação | O que acontece |
 |---|---|
 | `ack` | Offset comprometido avança; a mensagem não é mais entregue àquele grupo. |
+| `extend` | Renova o visibility timeout sem confirmar (equivalente ao *in-progress*). |
 | `nack` com `requeue=true` | Volta para entrega imediata, se ainda houver tentativas. |
+| `nack` com `delay_ms` | Volta depois do atraso pedido (até 1 h), se ainda houver tentativas. |
 | `nack` sem `requeue` | Vai para a DLQ (ou é descartada, se a DLQ não existir). |
-| Visibility timeout | Reentrega automática com tentativa incrementada. |
+| Visibility timeout | Reentrega automática com tentativa incrementada e backoff (2x, 4x, até 5 min). |
 | `max_attempts` atingido | Vai para `<topico>.dlq`. |
+
+Com `TINYTUNNEL_MAX_ACK_PENDING` maior que zero, cada consumidor para de receber
+ao atingir o limite de mensagens em voo e volta assim que confirma alguma. O
+valor padrão `0` mantém o comportamento sem limite.
 
 O tópico de dead letter é criado automaticamente com **uma partição** e a mesma
 retenção do tópico original. Ele é terminal: não gera `<topico>.dlq.dlq`.
@@ -340,6 +351,7 @@ A referência completa, com corpos, respostas e exemplos, está em
 | `DELETE` | `/v1/topics/{topic}/groups/{group}` | admin |
 | `POST` | `/v1/topics/{topic}/groups/{group}/ack` | read |
 | `POST` | `/v1/topics/{topic}/groups/{group}/nack` | read |
+| `POST` | `/v1/topics/{topic}/groups/{group}/extend` | read |
 | `POST` | `/v1/topics/{topic}/groups/{group}/reset` | admin |
 | `GET` | `/v1/keys` | admin |
 | `POST` | `/v1/keys` | admin |
@@ -402,6 +414,7 @@ tinytunnel health                     verifica um broker em execução
 tinytunnel topics ls|info|create|rm|purge
 tinytunnel produce <topic> [valor]    publica uma mensagem
 tinytunnel consume <topic> --group g  consome com um grupo
+tinytunnel bench <topic>              mede vazão e latência de publicação
 tinytunnel groups ls|info|reset|rm
 tinytunnel keys ls|create|rm
 tinytunnel version
@@ -419,6 +432,7 @@ cat payload.bin | tinytunnel produce pedidos --value-base64 --file -
 tinytunnel produce pedidos --file ./payload.json -H source=erp
 tinytunnel consume pedidos --group billing --format raw
 tinytunnel consume pedidos --group billing --ws --max 100 --wait 30s
+tinytunnel bench pedidos -n 2000 -c 16 -size 512
 ```
 
 ---
@@ -475,7 +489,8 @@ func main() {
 ```
 
 Para consumo contínuo, use o protocolo WebSocket com `client.Subscribe`, que
-devolve uma `*client.Subscription` com `Next`, `Ack`, `Nack` e `Close`.
+devolve uma `*client.Subscription` com `Next`, `Ack`, `Nack`, `NackWithDelay`,
+`Extend` e `Close`.
 
 ---
 
@@ -498,6 +513,7 @@ sobrescrevem o ambiente correspondente.
 | `TINYTUNNEL_MAX_MESSAGE_BYTES` | `8388608` (8 MiB) | Tamanho máximo de uma mensagem. |
 | `TINYTUNNEL_MAX_BODY_BYTES` | `33554432` (32 MiB) | Tamanho máximo do corpo HTTP. |
 | `TINYTUNNEL_MAX_BATCH` | `1000` | Mensagens por publish. |
+| `TINYTUNNEL_MAX_ACK_PENDING` | `0` | Mensagens em voo por consumidor; `0` = sem limite. |
 | `TINYTUNNEL_VISIBILITY_TIMEOUT_MS` | `30000` | Timeout de reentrega. |
 | `TINYTUNNEL_MAX_ATTEMPTS` | `5` | Tentativas antes da DLQ. |
 | `TINYTUNNEL_SESSION_TIMEOUT_MS` | `30000` | Expiração de membro inativo do grupo. |
@@ -555,11 +571,17 @@ Para reportar vulnerabilidades, siga [`SECURITY.md`](SECURITY.md).
 - `tinytunnel_redelivered_total`, `tinytunnel_dlq_total`, `tinytunnel_dropped_total`
 - `tinytunnel_publish_errors_total`, `tinytunnel_consume_errors_total`
 - `tinytunnel_http_requests_total`
+- `tinytunnel_http_request_duration_seconds` (histograma com buckets fixos)
+- `tinytunnel_ws_connections`, `tinytunnel_ws_connections_total`,
+  `tinytunnel_ws_slow_consumers_total`
 - gauges `tinytunnel_topics`, `tinytunnel_partitions`, `tinytunnel_groups`,
   `tinytunnel_stored_messages`, `tinytunnel_stored_bytes`
 
-`GET /healthz` é público e devolve status, versão e uptime. Os logs são
-estruturados (`slog`), em JSON por padrão, com nível configurável.
+`GET /healthz` é público e devolve status, prontidão, versão e uptime. Durante o
+shutdown o processo entra em drenagem antes de fechar o listener e o endpoint
+responde `503` com `status: "draining"`, para um load balancer parar de mandar
+tráfego novo. Os logs são estruturados (`slog`), em JSON por padrão, com nível
+configurável.
 
 `GET /v1/telemetry` (role `read`) devolve a janela curta do console: até 180
 amostras de 5 s com taxas de publicação, consumo, bytes e HTTP, quantis de
@@ -627,6 +649,8 @@ Limitações atuais, assumidas de propósito:
 
 - **Single-node**, sem replicação, quorum ou failover.
 - **Sem transações** e sem exactly-once.
+- **Sem deduplicação por `msg_id`**: a entrega é at-least-once e o consumidor
+  deve ser idempotente.
 - **Sem compactação de log** por chave (retenção apenas por tempo/tamanho).
 - **Sem quotas** por cliente ou tópico.
 - **Sem autenticação mútua TLS** nem integração com OIDC.
@@ -636,11 +660,15 @@ Limitações atuais, assumidas de propósito:
 
 Roadmap em discussão (nada aqui é promessa):
 
-- reconexão automática no SDK Go;
-- `HEAD`/`OPTIONS` completos para CORS;
-- mais testes de caos em recuperação de segmento;
-- estudo comparativo com NATS documentado em [`docs/REFERENCES.md`](docs/REFERENCES.md)
-  e decisões registradas em [`docs/adr/`](docs/adr/).
+- reconexão automática no SDK Go, com retomada implícita pelo offset commitado;
+- deduplicação opcional por `msg_id` com janela configurável;
+- `reset` por timestamp (`by_start_time`);
+- drain de WebSocket no shutdown (evento `draining` e espera curta pelo ack);
+- mais testes de caos em recuperação de segmento.
+
+O estudo comparativo com o NATS, com o que foi adotado e o que ficou de fora,
+está em [`docs/REFERENCES.md`](docs/REFERENCES.md); as decisões que mudaram
+contrato estão em [`docs/adr/`](docs/adr/).
 
 ---
 

@@ -45,13 +45,14 @@ func cmdProduce(args []string) error {
 	var headers headerList
 	fs.Var(&headers, "header", "message header as key=value (repeatable, also -H)")
 	fs.Var(&headers, "H", "message header as key=value (repeatable)")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() < 1 {
+	if len(pos) < 1 {
 		return fmt.Errorf("usage: tinytunnel produce <topic> [value] [flags]")
 	}
-	topic := fs.Arg(0)
+	topic := pos[0]
 
 	var value []byte
 	switch {
@@ -61,8 +62,8 @@ func cmdProduce(args []string) error {
 			return err
 		}
 		value = raw
-	case fs.NArg() >= 2:
-		value = []byte(fs.Arg(1))
+	case len(pos) >= 2:
+		value = []byte(pos[1])
 	case !isTerminal(os.Stdin):
 		raw, err := io.ReadAll(os.Stdin)
 		if err != nil {

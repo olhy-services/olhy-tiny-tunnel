@@ -38,6 +38,8 @@ func run(args []string) error {
 		return cmdProduce(args[1:])
 	case "consume", "sub":
 		return cmdConsume(args[1:])
+	case "bench":
+		return cmdBench(args[1:])
 	case "groups":
 		return cmdGroups(args[1:])
 	case "keys":
@@ -73,6 +75,7 @@ Usage:
   tinytunnel topics ls|info|create|rm|purge
   tinytunnel produce <topic> [value]    publish one message
   tinytunnel consume <topic> --group g  consume with a group
+  tinytunnel bench <topic>              measure publish throughput and latency
   tinytunnel groups ls|info|reset|rm
   tinytunnel keys ls|create|rm
   tinytunnel version

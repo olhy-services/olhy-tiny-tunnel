@@ -244,12 +244,120 @@ func TestNackRequeue(t *testing.T) {
 	if len(out.Messages) != 1 {
 		t.Fatalf("consume: %+v", out)
 	}
-	if _, err := b.Nack("g", "nack", 0, []int64{0}, true); err != nil {
+	if _, err := b.Nack("g", "nack", 0, []int64{0}, true, 0); err != nil {
 		t.Fatal(err)
 	}
 	again, err := b.Consume(ConsumeRequest{Topic: "nack", Group: "g", Consumer: "c", MaxMessages: 1})
 	if err != nil || len(again.Messages) != 1 || again.Messages[0].Attempts != 1 {
 		t.Fatalf("requeue: %+v %v", again, err)
+	}
+}
+
+func TestNackWithDelay(t *testing.T) {
+	cfg := testConfig(t)
+	b := newTestBroker(t, cfg)
+	if _, err := b.CreateTopic("delayed", TopicOptions{Partitions: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Publish("delayed", []PublishMessage{{Value: []byte("x")}}); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := b.Consume(ConsumeRequest{Topic: "delayed", Group: "g", Consumer: "c", MaxMessages: 1})
+	if len(out.Messages) != 1 {
+		t.Fatalf("consume: %+v", out)
+	}
+	if _, err := b.Nack("g", "delayed", 0, []int64{0}, true, 100*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	early, _ := b.Consume(ConsumeRequest{Topic: "delayed", Group: "g", Consumer: "c", MaxMessages: 1})
+	if len(early.Messages) != 0 {
+		t.Fatalf("delayed nack delivered early: %+v", early)
+	}
+	time.Sleep(150 * time.Millisecond)
+	later, err := b.Consume(ConsumeRequest{Topic: "delayed", Group: "g", Consumer: "c", MaxMessages: 1})
+	if err != nil || len(later.Messages) != 1 || later.Messages[0].Attempts != 1 {
+		t.Fatalf("delayed nack not delivered: %+v %v", later, err)
+	}
+}
+
+func TestExtendKeepsMessageInflight(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.VisibilityTimeout = 100 * time.Millisecond
+	b := newTestBroker(t, cfg)
+	if _, err := b.CreateTopic("slow", TopicOptions{Partitions: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Publish("slow", []PublishMessage{{Value: []byte("x")}}); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := b.Consume(ConsumeRequest{Topic: "slow", Group: "g", Consumer: "c", MaxMessages: 1})
+	if len(out.Messages) != 1 {
+		t.Fatalf("consume: %+v", out)
+	}
+	time.Sleep(70 * time.Millisecond)
+	if _, err := b.Extend("g", "slow", 0, []int64{0}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(60 * time.Millisecond) // past the original deadline, inside the extension
+	if early, _ := b.Consume(ConsumeRequest{Topic: "slow", Group: "g", Consumer: "c", MaxMessages: 1}); len(early.Messages) != 0 {
+		t.Fatalf("extended message delivered early: %+v", early)
+	}
+	time.Sleep(120 * time.Millisecond)
+	later, err := b.Consume(ConsumeRequest{Topic: "slow", Group: "g", Consumer: "c", MaxMessages: 1})
+	if err != nil || len(later.Messages) != 1 || later.Messages[0].Attempts != 1 {
+		t.Fatalf("extended message not redelivered: %+v %v", later, err)
+	}
+}
+
+func TestMaxAckPending(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.MaxAckPending = 2
+	b := newTestBroker(t, cfg)
+	if _, err := b.CreateTopic("limited", TopicOptions{Partitions: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := b.Publish("limited", []PublishMessage{{Value: []byte("x")}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, _ := b.Consume(ConsumeRequest{Topic: "limited", Group: "g", Consumer: "c", MaxMessages: 10})
+	if len(first.Messages) != 2 {
+		t.Fatalf("first batch = %d, want 2", len(first.Messages))
+	}
+	blocked, _ := b.Consume(ConsumeRequest{Topic: "limited", Group: "g", Consumer: "c", MaxMessages: 10})
+	if len(blocked.Messages) != 0 {
+		t.Fatalf("limit ignored, got %d messages", len(blocked.Messages))
+	}
+	if _, err := b.Ack("g", "limited", 0, []int64{0, 1}); err != nil {
+		t.Fatal(err)
+	}
+	next, _ := b.Consume(ConsumeRequest{Topic: "limited", Group: "g", Consumer: "c", MaxMessages: 10})
+	if len(next.Messages) != 2 || next.Messages[0].Offset != 2 || next.Messages[1].Offset != 3 {
+		t.Fatalf("after ack: %+v", next)
+	}
+}
+
+func TestRedeliveryDelayGrows(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.VisibilityTimeout = 10 * time.Millisecond
+	b := newTestBroker(t, cfg)
+	g := &consumerGroup{b: b}
+	cases := []struct {
+		attempts int
+		want     time.Duration
+	}{
+		{1, 0},
+		{2, 10 * time.Millisecond},
+		{3, 30 * time.Millisecond},
+	}
+	for _, c := range cases {
+		if got := g.redeliveryDelay(c.attempts); got != c.want {
+			t.Fatalf("attempts %d: got %v want %v", c.attempts, got, c.want)
+		}
+	}
+	if got := g.redeliveryDelay(30); got >= 5*time.Minute {
+		t.Fatalf("backoff was not capped: %v", got)
 	}
 }
 

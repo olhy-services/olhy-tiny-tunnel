@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type wsCommand struct {
 	Partition   int     `json:"partition"`
 	Offsets     []int64 `json:"offsets"`
 	Requeue     bool    `json:"requeue"`
+	DelayMs     int64   `json:"delay_ms"`
 }
 
 type wsEvent struct {
@@ -86,6 +88,8 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	s.broker.WSOpened()
+	defer s.broker.WSClosed()
 
 	conn.SetReadLimit(1 << 20)
 	_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
@@ -119,6 +123,10 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		if err := conn.WriteJSON(ev); err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				s.broker.RecordWSSlowConsumer()
+			}
 			return false
 		}
 		return true
@@ -179,7 +187,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 				if !write(wsEvent{Type: "unsubscribed"}) {
 					return
 				}
-			case "ack", "nack":
+			case "ack", "nack", "extend":
 				if session == nil {
 					if !write(wsEvent{Type: "error", Code: "not_subscribed", Message: "subscribe before acknowledging messages"}) {
 						return
@@ -194,10 +202,19 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 				}
 				var commit int64
 				var err error
-				if cmd.Type == "ack" {
+				switch cmd.Type {
+				case "ack":
 					commit, err = s.broker.Ack(cmd.Group, cmd.Topic, cmd.Partition, cmd.Offsets)
-				} else {
-					commit, err = s.broker.Nack(cmd.Group, cmd.Topic, cmd.Partition, cmd.Offsets, cmd.Requeue)
+				case "nack":
+					if cmd.DelayMs < 0 || cmd.DelayMs > 3600000 {
+						if !write(wsEvent{Type: "error", Code: "invalid_request", Message: "delay_ms must be between 0 and 3600000"}) {
+							return
+						}
+						continue
+					}
+					commit, err = s.broker.Nack(cmd.Group, cmd.Topic, cmd.Partition, cmd.Offsets, cmd.Requeue, time.Duration(cmd.DelayMs)*time.Millisecond)
+				default:
+					commit, err = s.broker.Extend(cmd.Group, cmd.Topic, cmd.Partition, cmd.Offsets)
 				}
 				if err != nil {
 					if !write(wsEvent{Type: "error", Code: "ack_failed", Message: err.Error()}) {

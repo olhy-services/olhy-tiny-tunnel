@@ -65,6 +65,9 @@ type Config struct {
 	MaxBodyBytes    int64
 	MaxBatch        int
 
+	// MaxAckPending caps in-flight messages per consumer. Zero means unlimited.
+	MaxAckPending int
+
 	VisibilityTimeout time.Duration
 	MaxAttempts       int
 	SessionTimeout    time.Duration
@@ -104,6 +107,7 @@ func Default() Config {
 		MaxMessageBytes:       int(envSize("TINYTUNNEL_MAX_MESSAGE_BYTES", 8<<20)),
 		MaxBodyBytes:          envSize("TINYTUNNEL_MAX_BODY_BYTES", 32<<20),
 		MaxBatch:              int(envInt("TINYTUNNEL_MAX_BATCH", 1000)),
+		MaxAckPending:         int(envInt("TINYTUNNEL_MAX_ACK_PENDING", 0)),
 		VisibilityTimeout:     envMillis("TINYTUNNEL_VISIBILITY_TIMEOUT_MS", 30*time.Second),
 		MaxAttempts:           int(envInt("TINYTUNNEL_MAX_ATTEMPTS", 5)),
 		SessionTimeout:        envMillis("TINYTUNNEL_SESSION_TIMEOUT_MS", 30*time.Second),
@@ -147,6 +151,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaxBatch < 1 {
 		return fmt.Errorf("config: max batch must be at least 1")
+	}
+	if c.MaxAckPending < 0 {
+		return fmt.Errorf("config: max ack pending cannot be negative")
 	}
 	if c.VisibilityTimeout <= 0 {
 		return fmt.Errorf("config: visibility timeout must be positive")

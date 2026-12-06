@@ -28,15 +28,16 @@ func cmdGroups(args []string) error {
 func groupsList(args []string) error {
 	fs := flag.NewFlagSet("groups ls", flag.ContinueOnError)
 	r := bindRemote(fs)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() > 1 {
+	if len(pos) > 1 {
 		return fmt.Errorf("usage: tinytunnel groups ls [topic]")
 	}
 	topic := ""
-	if fs.NArg() == 1 {
-		topic = fs.Arg(0)
+	if len(pos) == 1 {
+		topic = pos[0]
 	}
 	c, err := r.client()
 	if err != nil {
@@ -69,10 +70,11 @@ func groupsList(args []string) error {
 func groupsInfo(args []string) error {
 	fs := flag.NewFlagSet("groups info", flag.ContinueOnError)
 	r := bindRemote(fs)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 2 {
+	if len(pos) != 2 {
 		return fmt.Errorf("usage: tinytunnel groups info <topic> <group>")
 	}
 	c, err := r.client()
@@ -81,7 +83,7 @@ func groupsInfo(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *r.timeout)
 	defer cancel()
-	g, err := c.Group(ctx, fs.Arg(0), fs.Arg(1))
+	g, err := c.Group(ctx, pos[0], pos[1])
 	if err != nil {
 		return err
 	}
@@ -126,10 +128,11 @@ func groupsReset(args []string) error {
 	r := bindRemote(fs)
 	offset := fs.String("offset", "", "earliest, latest or a numeric offset (required)")
 	partition := fs.Int("partition", -1, "only this partition (-1 for every partition)")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 2 {
+	if len(pos) != 2 {
 		return fmt.Errorf("usage: tinytunnel groups reset <topic> <group> --offset earliest|latest|N")
 	}
 	if *offset == "" {
@@ -151,20 +154,21 @@ func groupsReset(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *r.timeout)
 	defer cancel()
-	if err := c.ResetGroup(ctx, fs.Arg(0), fs.Arg(1), part, *offset); err != nil {
+	if err := c.ResetGroup(ctx, pos[0], pos[1], part, *offset); err != nil {
 		return err
 	}
-	fmt.Printf("group %s on %s reset to %s\n", fs.Arg(1), fs.Arg(0), *offset)
+	fmt.Printf("group %s on %s reset to %s\n", pos[1], pos[0], *offset)
 	return nil
 }
 
 func groupsDelete(args []string) error {
 	fs := flag.NewFlagSet("groups rm", flag.ContinueOnError)
 	r := bindRemote(fs)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 2 {
+	if len(pos) != 2 {
 		return fmt.Errorf("usage: tinytunnel groups rm <topic> <group>")
 	}
 	c, err := r.client()
@@ -173,9 +177,9 @@ func groupsDelete(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *r.timeout)
 	defer cancel()
-	if err := c.DeleteGroup(ctx, fs.Arg(0), fs.Arg(1)); err != nil {
+	if err := c.DeleteGroup(ctx, pos[0], pos[1]); err != nil {
 		return err
 	}
-	fmt.Printf("deleted group %s on %s\n", fs.Arg(1), fs.Arg(0))
+	fmt.Printf("deleted group %s on %s\n", pos[1], pos[0])
 	return nil
 }

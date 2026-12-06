@@ -30,6 +30,7 @@ próxima pessoa vai relitigar.
 | [0005](0005-single-node-primeiro.md) | Single-node primeiro; cluster fora do escopo | aceito |
 | [0006](0006-console-embutido-sem-build.md) | Console embutido sem etapa de build | aceito |
 | [0007](0007-telemetria-amostrada-na-leitura.md) | Telemetria amostrada na leitura, sem goroutine | aceito |
+| [0008](0008-controles-de-entrega-do-consumidor.md) | Extend, nack com atraso e limite em voo por consumidor | aceito |
 
 ## Como propor
 

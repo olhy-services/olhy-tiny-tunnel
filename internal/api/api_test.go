@@ -23,6 +23,7 @@ import (
 type testEnv struct {
 	server *httptest.Server
 	broker *broker.Broker
+	api    *api.Server
 }
 
 func newEnv(t *testing.T, keys []config.EnvKey) *testEnv {
@@ -49,13 +50,14 @@ func newEnv(t *testing.T, keys []config.EnvKey) *testEnv {
 	if err != nil {
 		t.Fatalf("audit: %v", err)
 	}
-	srv := httptest.NewServer(api.New(cfg, b, keysMgr, auditLog, logger).Handler())
+	server := api.New(cfg, b, keysMgr, auditLog, logger)
+	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(func() {
 		srv.Close()
 		_ = auditLog.Close()
 		_ = b.Close()
 	})
-	return &testEnv{server: srv, broker: b}
+	return &testEnv{server: srv, broker: b, api: server}
 }
 
 type apiError struct {
@@ -235,6 +237,96 @@ func TestConsumeWaitsForNewMessages(t *testing.T) {
 	}
 }
 
+func TestExtendEndpointKeepsMessageInflight(t *testing.T) {
+	e := newEnv(t, nil)
+	publish(t, e, "slow", "work")
+
+	var first consumeResponse
+	e.do(t, http.MethodPost, "/v1/topics/slow/consume", "", map[string]any{
+		"group": "g", "consumer": "c", "max_messages": 1, "max_wait_ms": 0,
+	}, &first)
+	if len(first.Messages) != 1 {
+		t.Fatalf("first consume: %+v", first)
+	}
+	m := first.Messages[0]
+
+	time.Sleep(200 * time.Millisecond)
+	if status := e.do(t, http.MethodPost, "/v1/topics/slow/groups/g/extend", "", map[string]any{
+		"partition": m.Partition, "offsets": []int64{m.Offset},
+	}, nil); status != http.StatusOK {
+		t.Fatalf("extend status = %d", status)
+	}
+	// Past the original visibility deadline, but not past the renewed one.
+	time.Sleep(200 * time.Millisecond)
+	var empty consumeResponse
+	e.do(t, http.MethodPost, "/v1/topics/slow/consume", "", map[string]any{
+		"group": "g", "consumer": "c", "max_messages": 1, "max_wait_ms": 0,
+	}, &empty)
+	if len(empty.Messages) != 0 {
+		t.Fatalf("message was redelivered before the renewed deadline: %+v", empty)
+	}
+
+	time.Sleep(350 * time.Millisecond)
+	var again consumeResponse
+	e.do(t, http.MethodPost, "/v1/topics/slow/consume", "", map[string]any{
+		"group": "g", "consumer": "c", "max_messages": 1, "max_wait_ms": 0,
+	}, &again)
+	if len(again.Messages) != 1 || again.Messages[0].Attempts != 1 {
+		t.Fatalf("extended message was not redelivered: %+v", again)
+	}
+}
+
+func TestNackWithDelay(t *testing.T) {
+	e := newEnv(t, nil)
+	publish(t, e, "delayed", "retry-me")
+
+	var first consumeResponse
+	e.do(t, http.MethodPost, "/v1/topics/delayed/consume", "", map[string]any{
+		"group": "g", "consumer": "c", "max_messages": 1, "max_wait_ms": 0,
+	}, &first)
+	if len(first.Messages) != 1 {
+		t.Fatalf("first consume: %+v", first)
+	}
+	m := first.Messages[0]
+	if status := e.do(t, http.MethodPost, "/v1/topics/delayed/groups/g/nack", "", map[string]any{
+		"partition": m.Partition, "offsets": []int64{m.Offset}, "requeue": true, "delay_ms": 150,
+	}, nil); status != http.StatusOK {
+		t.Fatalf("nack status = %d", status)
+	}
+
+	var early consumeResponse
+	e.do(t, http.MethodPost, "/v1/topics/delayed/consume", "", map[string]any{
+		"group": "g", "consumer": "c", "max_messages": 1, "max_wait_ms": 0,
+	}, &early)
+	if len(early.Messages) != 0 {
+		t.Fatalf("delayed nack was delivered too early: %+v", early)
+	}
+
+	time.Sleep(200 * time.Millisecond)
+	var later consumeResponse
+	e.do(t, http.MethodPost, "/v1/topics/delayed/consume", "", map[string]any{
+		"group": "g", "consumer": "c", "max_messages": 1, "max_wait_ms": 0,
+	}, &later)
+	if len(later.Messages) != 1 || later.Messages[0].Attempts != 1 {
+		t.Fatalf("delayed nack was not delivered: %+v", later)
+	}
+}
+
+func TestHealthDraining(t *testing.T) {
+	e := newEnv(t, nil)
+	var body struct {
+		Status string `json:"status"`
+		Ready  bool   `json:"ready"`
+	}
+	if status := e.do(t, http.MethodGet, "/healthz", "", nil, &body); status != http.StatusOK || !body.Ready {
+		t.Fatalf("healthy status=%d ready=%v", status, body.Ready)
+	}
+	e.api.SetDraining()
+	if status := e.do(t, http.MethodGet, "/healthz", "", nil, &body); status != http.StatusServiceUnavailable || body.Ready || body.Status != "draining" {
+		t.Fatalf("draining status=%d ready=%v status=%q", status, body.Ready, body.Status)
+	}
+}
+
 func TestDeadLetterOnNack(t *testing.T) {
 	e := newEnv(t, nil)
 	publish(t, e, "risky", "poison")
@@ -373,6 +465,9 @@ func TestWebSocketConsumer(t *testing.T) {
 	if event["type"] != "ready" {
 		t.Fatalf("first event = %v", event)
 	}
+	if m := e.broker.Metrics(); m.WSConnections != 1 || m.WSConnectionsTotal != 1 {
+		t.Fatalf("ws gauges = %d/%d, want 1/1", m.WSConnections, m.WSConnectionsTotal)
+	}
 	subscribe := map[string]any{
 		"type": "subscribe", "topic": "stream", "group": "g", "consumer": "ws1",
 		"max_messages": 10, "wait_ms": 2000,
@@ -502,7 +597,13 @@ func TestMetricsExposition(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("metrics status = %d", res.StatusCode)
 	}
-	for _, want := range []string{"tinytunnel_published_total", "tinytunnel_stored_messages"} {
+	for _, want := range []string{
+		"tinytunnel_published_total",
+		"tinytunnel_stored_messages",
+		"tinytunnel_http_request_duration_seconds_bucket",
+		"tinytunnel_ws_connections",
+		"tinytunnel_ws_slow_consumers_total",
+	} {
 		if !strings.Contains(string(raw), want) {
 			t.Fatalf("metrics missing %s", want)
 		}

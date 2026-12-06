@@ -50,6 +50,7 @@ type wsCommand struct {
 	Partition   int     `json:"partition,omitempty"`
 	Offsets     []int64 `json:"offsets,omitempty"`
 	Requeue     bool    `json:"requeue,omitempty"`
+	DelayMs     int64   `json:"delay_ms,omitempty"`
 }
 
 // Subscribe opens the WebSocket consumer protocol and starts a session for the
@@ -230,10 +231,23 @@ func (s *Subscription) Ack(topic, group string, partition int, offsets ...int64)
 
 // Nack rejects a batch on one partition.
 func (s *Subscription) Nack(topic, group string, partition int, requeue bool, offsets ...int64) error {
+	return s.NackWithDelay(topic, group, partition, 0, requeue, offsets...)
+}
+
+// NackWithDelay rejects a batch and postpones the redelivery by delay.
+func (s *Subscription) NackWithDelay(topic, group string, partition int, delay time.Duration, requeue bool, offsets ...int64) error {
 	if len(offsets) == 0 {
 		return errors.New("client: offsets cannot be empty")
 	}
-	return s.write(wsCommand{Type: "nack", Topic: topic, Group: group, Partition: partition, Offsets: offsets, Requeue: requeue})
+	return s.write(wsCommand{Type: "nack", Topic: topic, Group: group, Partition: partition, Offsets: offsets, Requeue: requeue, DelayMs: delay.Milliseconds()})
+}
+
+// Extend renews the visibility timeout of a batch without acknowledging it.
+func (s *Subscription) Extend(topic, group string, partition int, offsets ...int64) error {
+	if len(offsets) == 0 {
+		return errors.New("client: offsets cannot be empty")
+	}
+	return s.write(wsCommand{Type: "extend", Topic: topic, Group: group, Partition: partition, Offsets: offsets})
 }
 
 // Close ends the subscription. It is safe to call more than once.

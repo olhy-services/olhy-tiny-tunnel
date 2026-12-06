@@ -79,6 +79,7 @@ type delivery struct {
 type redelivery struct {
 	offset   int64
 	attempts int
+	due      time.Time // zero means immediately eligible
 }
 
 type groupPartition struct {
@@ -152,6 +153,17 @@ func (g *consumerGroup) notify() {
 	case g.wake <- struct{}{}:
 	default:
 	}
+}
+
+// nextDue reports (without blocking) when the next queued redelivery becomes
+// eligible for this consumer.
+func (g *consumerGroup) nextDue(consumer string) time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return time.Time{}
+	}
+	return g.nextDueLocked(consumer)
 }
 
 func (g *consumerGroup) touch(consumer string) {
@@ -283,13 +295,36 @@ func (g *consumerGroup) expireDeliveriesLocked(now time.Time) bool {
 					ps.redelivery = append(ps.redelivery, redelivery{offset: off, attempts: d.attempts})
 				}
 			} else {
-				ps.redelivery = append(ps.redelivery, redelivery{offset: off, attempts: attempts})
+				ps.redelivery = append(ps.redelivery, redelivery{
+					offset:   off,
+					attempts: attempts,
+					due:      d.deadline.Add(g.redeliveryDelay(attempts)),
+				})
 				g.b.metrics.Redelivered.Add(1)
 			}
 		}
 		g.advanceLocked(p, ps)
 	}
 	return dlqTouched
+}
+
+// redeliveryDelay returns the extra wait added after the visibility deadline
+// elapsed, so total time between attempts doubles: visibility, 2x, 4x, capped
+// at five minutes. The elapsed visibility window already counts as the first
+// interval, which keeps a single failure redelivering immediately.
+func (g *consumerGroup) redeliveryDelay(attempts int) time.Duration {
+	const cap = 5 * time.Minute
+	total := g.b.cfg.VisibilityTimeout
+	for i := 1; i < attempts && total < cap; i++ {
+		total *= 2
+	}
+	if total > cap {
+		total = cap
+	}
+	if extra := total - g.b.cfg.VisibilityTimeout; extra > 0 {
+		return extra
+	}
+	return 0
 }
 
 func (g *consumerGroup) collect(consumer string, max int) (ConsumeResult, bool, error) {
@@ -324,8 +359,13 @@ func (g *consumerGroup) collect(consumer string, max int) (ConsumeResult, bool, 
 		ordered = append(ordered, assigned[(start+i)%len(assigned)])
 	}
 
+	limit := g.b.cfg.MaxAckPending
+	inFlight := 0
+	if limit > 0 {
+		inFlight = g.inflightCountLocked(consumer)
+	}
 	for _, p := range ordered {
-		if len(result.Messages) >= max {
+		if len(result.Messages) >= max || (limit > 0 && inFlight >= limit) {
 			break
 		}
 		ps := g.parts[p]
@@ -338,10 +378,21 @@ func (g *consumerGroup) collect(consumer string, max int) (ConsumeResult, bool, 
 			ps.commit = oldest
 		}
 
-		// 1. Redeliveries (expired visibility, nacks or lost consumers).
-		for len(ps.redelivery) > 0 && len(result.Messages) < max {
-			item := ps.redelivery[0]
-			ps.redelivery = ps.redelivery[1:]
+		// 1. Redeliveries whose backoff has elapsed.
+		for len(result.Messages) < max && (limit == 0 || inFlight < limit) {
+			idx := -1
+			for i, item := range ps.redelivery {
+				if item.due.After(now) {
+					continue
+				}
+				idx = i
+				break
+			}
+			if idx < 0 {
+				break
+			}
+			item := ps.redelivery[idx]
+			ps.redelivery = append(ps.redelivery[:idx], ps.redelivery[idx+1:]...)
 			if item.offset < ps.commit {
 				continue
 			}
@@ -365,6 +416,7 @@ func (g *consumerGroup) collect(consumer string, max int) (ConsumeResult, bool, 
 				attempts: item.attempts,
 				consumer: consumer,
 			}
+			inFlight++
 			result.Messages = append(result.Messages, Message{
 				Topic:     g.topic.meta.Name,
 				Partition: p,
@@ -381,7 +433,7 @@ func (g *consumerGroup) collect(consumer string, max int) (ConsumeResult, bool, 
 		}
 
 		// 2. New records.
-		if len(result.Messages) < max {
+		if len(result.Messages) < max && (limit == 0 || inFlight < limit) {
 			recs, err := lg.Read(ps.delivered, max-len(result.Messages), 4<<20)
 			if err != nil {
 				if !errors.Is(err, logstore.ErrOffsetOutOfRange) {
@@ -389,12 +441,16 @@ func (g *consumerGroup) collect(consumer string, max int) (ConsumeResult, bool, 
 				}
 			}
 			for _, rec := range recs {
+				if limit > 0 && inFlight >= limit {
+					break
+				}
 				ps.delivered = rec.Offset + 1
 				ps.inflight[rec.Offset] = &delivery{
 					deadline: now.Add(g.b.cfg.VisibilityTimeout),
 					attempts: 0,
 					consumer: consumer,
 				}
+				inFlight++
 				result.Messages = append(result.Messages, Message{
 					Topic:     g.topic.meta.Name,
 					Partition: p,
@@ -425,6 +481,42 @@ func (g *consumerGroup) lagLocked() int64 {
 		}
 	}
 	return lag
+}
+
+// inflightCountLocked counts messages handed to one consumer that were not
+// acknowledged yet. It feeds the optional MaxAckPending limit.
+func (g *consumerGroup) inflightCountLocked(consumer string) int {
+	var total int
+	for _, ps := range g.parts {
+		for _, d := range ps.inflight {
+			if d.consumer == consumer {
+				total++
+			}
+		}
+	}
+	return total
+}
+
+// nextDueLocked returns the earliest time a queued redelivery becomes eligible
+// for this consumer. A zero time means there is nothing scheduled: either there
+// is no backlog or the MaxAckPending limit is blocking progress until an ack.
+func (g *consumerGroup) nextDueLocked(consumer string) time.Time {
+	if g.b.cfg.MaxAckPending > 0 && g.inflightCountLocked(consumer) >= g.b.cfg.MaxAckPending {
+		return time.Time{}
+	}
+	var next time.Time
+	for _, p := range g.assignmentLocked(consumer) {
+		ps := g.parts[p]
+		for _, item := range ps.redelivery {
+			if item.offset < ps.commit {
+				continue
+			}
+			if next.IsZero() || item.due.Before(next) {
+				next = item.due
+			}
+		}
+	}
+	return next
 }
 
 // pendingLocked counts messages not yet handed to a consumer, so a consume
@@ -466,12 +558,19 @@ func (g *consumerGroup) consume(ctx context.Context, req ConsumeRequest) (Consum
 		if remaining <= 0 {
 			return res, nil
 		}
-		timer := time.NewTimer(remaining)
+		wait := remaining
+		if due := g.nextDue(req.Consumer); !due.IsZero() {
+			if d := time.Until(due); d > 0 && d < wait {
+				wait = d
+			}
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-g.wake:
 			timer.Stop()
 		case <-timer.C:
-			return res, nil
+			// Either the long poll expired or a backoff just elapsed; the loop
+			// decides which by re-collecting.
 		case <-ctx.Done():
 			timer.Stop()
 			return res, nil
@@ -483,7 +582,11 @@ func (g *consumerGroup) consume(ctx context.Context, req ConsumeRequest) (Consum
 // contiguous prefix, so out-of-order acknowledgements are safe.
 func (g *consumerGroup) Ack(partition int, offsets []int64) (int64, error) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	defer func() {
+		g.mu.Unlock()
+		// An ack frees MaxAckPending capacity and may unblock a waiting poll.
+		g.notify()
+	}()
 	if g.closed {
 		return 0, ErrClosed
 	}
@@ -517,11 +620,43 @@ func (g *consumerGroup) Ack(partition int, offsets []int64) (int64, error) {
 	return ps.commit, nil
 }
 
-// Nack releases messages. When requeue is false, or the retry budget is
-// exhausted, messages move to the dead letter topic.
-func (g *consumerGroup) Nack(partition int, offsets []int64, requeue bool) (int64, error) {
+// Extend resets the visibility deadline of in-flight offsets, the equivalent of
+// NATS' in-progress acknowledgement. A worker processing a slow message calls it
+// before the visibility timeout expires so the message is not redelivered while
+// it is still being handled. It does not change the committed offset.
+func (g *consumerGroup) Extend(partition int, offsets []int64) (int64, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.closed {
+		return 0, ErrClosed
+	}
+	ps, ok := g.parts[partition]
+	if !ok {
+		return 0, fmt.Errorf("%w: partition %d out of range", ErrInvalid, partition)
+	}
+	deadline := time.Now().Add(g.b.cfg.VisibilityTimeout)
+	for _, off := range offsets {
+		d, inflight := ps.inflight[off]
+		if !inflight {
+			if off < ps.commit {
+				continue
+			}
+			return ps.commit, fmt.Errorf("%w: offset %d is not in flight", ErrInvalid, off)
+		}
+		d.deadline = deadline
+	}
+	return ps.commit, nil
+}
+
+// Nack releases messages. When requeue is false, or the retry budget is
+// exhausted, messages move to the dead letter topic. delay postpones the
+// redelivery; zero means immediately eligible.
+func (g *consumerGroup) Nack(partition int, offsets []int64, requeue bool, delay time.Duration) (int64, error) {
+	g.mu.Lock()
+	defer func() {
+		g.mu.Unlock()
+		g.notify()
+	}()
 	if g.closed {
 		return 0, ErrClosed
 	}
@@ -540,7 +675,11 @@ func (g *consumerGroup) Nack(partition int, offsets []int64, requeue bool) (int6
 		delete(ps.inflight, off)
 		attempts := d.attempts + 1
 		if requeue && attempts < g.b.cfg.MaxAttempts {
-			ps.redelivery = append(ps.redelivery, redelivery{offset: off, attempts: attempts})
+			item := redelivery{offset: off, attempts: attempts}
+			if delay > 0 {
+				item.due = time.Now().Add(delay)
+			}
+			ps.redelivery = append(ps.redelivery, item)
 			g.b.metrics.Redelivered.Add(1)
 			continue
 		}

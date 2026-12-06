@@ -477,15 +477,28 @@ func (c *Client) Consume(ctx context.Context, req ConsumeRequest) (ConsumeResult
 // Ack commits offsets for one partition. The broker commits the highest
 // contiguous offset.
 func (c *Client) Ack(ctx context.Context, topic, group string, partition int, offsets ...int64) (int64, error) {
-	return c.ackOrNack(ctx, "ack", topic, group, partition, false, offsets)
+	return c.ackOrNack(ctx, "ack", topic, group, partition, false, 0, offsets)
 }
 
 // Nack rejects offsets. With requeue the messages are delivered again.
 func (c *Client) Nack(ctx context.Context, topic, group string, partition int, requeue bool, offsets ...int64) (int64, error) {
-	return c.ackOrNack(ctx, "nack", topic, group, partition, requeue, offsets)
+	return c.ackOrNack(ctx, "nack", topic, group, partition, requeue, 0, offsets)
 }
 
-func (c *Client) ackOrNack(ctx context.Context, action, topic, group string, partition int, requeue bool, offsets []int64) (int64, error) {
+// NackWithDelay rejects offsets and postpones the redelivery by delay. It is
+// the HTTP equivalent of NATS' NakWithDelay.
+func (c *Client) NackWithDelay(ctx context.Context, topic, group string, partition int, delay time.Duration, requeue bool, offsets ...int64) (int64, error) {
+	return c.ackOrNack(ctx, "nack", topic, group, partition, requeue, delay, offsets)
+}
+
+// Extend renews the visibility timeout of in-flight offsets. It is the
+// equivalent of an in-progress acknowledgement for work that can take longer
+// than the visibility timeout. The committed offset does not change.
+func (c *Client) Extend(ctx context.Context, topic, group string, partition int, offsets ...int64) (int64, error) {
+	return c.ackOrNack(ctx, "extend", topic, group, partition, false, 0, offsets)
+}
+
+func (c *Client) ackOrNack(ctx context.Context, action, topic, group string, partition int, requeue bool, delay time.Duration, offsets []int64) (int64, error) {
 	if len(offsets) == 0 {
 		return 0, errors.New("client: offsets cannot be empty")
 	}
@@ -493,7 +506,8 @@ func (c *Client) ackOrNack(ctx context.Context, action, topic, group string, par
 		Partition int     `json:"partition"`
 		Offsets   []int64 `json:"offsets"`
 		Requeue   bool    `json:"requeue,omitempty"`
-	}{Partition: partition, Offsets: offsets, Requeue: requeue}
+		DelayMs   int64   `json:"delay_ms,omitempty"`
+	}{Partition: partition, Offsets: offsets, Requeue: requeue, DelayMs: delay.Milliseconds()}
 	var out struct {
 		Committed int64 `json:"committed_offset"`
 	}

@@ -307,12 +307,15 @@
       counterRow("Erros de publicação", m.publish_errors_total, "requisições rejeitadas ou falhas de escrita"),
       counterRow("Erros de consumo", m.consume_errors_total, "grupos inválidos ou falhas de leitura"),
       counterRow("Requisições HTTP", m.http_requests_total, "inclui o console"),
+      counterRow("WebSocket aberto", m.ws_connections_total, "consumidores desde o início"),
+      counterRow("WebSocket lento", m.ws_slow_consumers_total, "derrubados por não acompanhar"),
       "</tbody></table></div></div></div>",
 
       '<div class="panel"><div class="panel-head"><h2>Limites em vigor</h2><span class="meta">somente leitura</span></div>' +
       '<div class="panel-body"><dl class="kv">' +
       kv("Mensagem máxima", fmtBytes(data.limits.max_message_bytes)) +
       kv("Lote máximo", fmtInt(data.limits.max_batch) + " mensagens") +
+      kv("Em voo por consumidor", data.limits.max_ack_pending ? fmtInt(data.limits.max_ack_pending) + " mensagens" : "sem limite") +
       kv("Tempo de visibilidade", fmtMs(data.limits.visibility_timeout_ms)) +
       kv("Tentativas por mensagem", fmtInt(data.limits.max_attempts)) +
       kv("Sessão de consumidor", fmtMs(data.limits.session_timeout_ms)) +
@@ -979,6 +982,7 @@
       '<div class="panel-body"><dl class="kv">',
       kv("Mensagem máxima", fmtBytes(data.limits.max_message_bytes)),
       kv("Lote máximo", fmtInt(data.limits.max_batch) + " mensagens"),
+      kv("Em voo por consumidor", data.limits.max_ack_pending ? fmtInt(data.limits.max_ack_pending) + " mensagens" : "sem limite"),
       kv("Tempo de visibilidade", fmtMs(data.limits.visibility_timeout_ms)),
       kv("Máximo de tentativas", fmtInt(data.limits.max_attempts)),
       kv("Timeout de sessão", fmtMs(data.limits.session_timeout_ms)),

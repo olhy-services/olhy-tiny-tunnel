@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -29,6 +30,7 @@ type Server struct {
 	upgrader websocket.Upgrader
 	sampler  *telemetry.Sampler
 	start    time.Time
+	draining atomic.Bool
 }
 
 // New builds the HTTP server.
@@ -129,6 +131,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/topics/{topic}/groups/{group}", s.guard(config.RoleAdmin, s.deleteGroup))
 	mux.HandleFunc("POST /v1/topics/{topic}/groups/{group}/ack", s.guard(config.RoleRead, s.ack))
 	mux.HandleFunc("POST /v1/topics/{topic}/groups/{group}/nack", s.guard(config.RoleRead, s.nack))
+	mux.HandleFunc("POST /v1/topics/{topic}/groups/{group}/extend", s.guard(config.RoleRead, s.extend))
 	mux.HandleFunc("POST /v1/topics/{topic}/groups/{group}/reset", s.guard(config.RoleAdmin, s.resetGroup))
 
 	mux.HandleFunc("GET /v1/keys", s.guard(config.RoleAdmin, s.listKeys))
@@ -166,13 +169,27 @@ func (s *Server) static() http.Handler {
 
 type healthResponse struct {
 	Status        string `json:"status"`
+	Ready         bool   `json:"ready"`
 	Version       string `json:"version"`
 	UptimeSeconds int64  `json:"uptime_seconds"`
 }
 
+// SetDraining flips health checks to 503 so a load balancer stops sending new
+// work before the listener closes.
+func (s *Server) SetDraining() { s.draining.Store(true) }
+
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, healthResponse{
-		Status:        "ok",
+	code := http.StatusOK
+	status := "ok"
+	ready := true
+	if s.draining.Load() {
+		code = http.StatusServiceUnavailable
+		status = "draining"
+		ready = false
+	}
+	writeJSON(w, code, healthResponse{
+		Status:        status,
+		Ready:         ready,
 		Version:       s.cfg.Version,
 		UptimeSeconds: int64(time.Since(s.start).Seconds()),
 	})
@@ -200,6 +217,7 @@ type serverInfoResponse struct {
 type serverLimits struct {
 	MaxMessageBytes     int    `json:"max_message_bytes"`
 	MaxBatch            int    `json:"max_batch"`
+	MaxAckPending       int    `json:"max_ack_pending"`
 	VisibilityTimeoutMs int64  `json:"visibility_timeout_ms"`
 	MaxAttempts         int    `json:"max_attempts"`
 	SessionTimeoutMs    int64  `json:"session_timeout_ms"`
@@ -226,6 +244,7 @@ func (s *Server) serverInfo(w http.ResponseWriter, r *http.Request) {
 		Limits: serverLimits{
 			MaxMessageBytes:     s.cfg.MaxMessageBytes,
 			MaxBatch:            s.cfg.MaxBatch,
+			MaxAckPending:       s.cfg.MaxAckPending,
 			VisibilityTimeoutMs: s.cfg.VisibilityTimeout.Milliseconds(),
 			MaxAttempts:         s.cfg.MaxAttempts,
 			SessionTimeoutMs:    s.cfg.SessionTimeout.Milliseconds(),
@@ -256,6 +275,16 @@ func (s *Server) prometheus(w http.ResponseWriter, r *http.Request) {
 	add("tinytunnel_publish_errors_total", "Failed publish attempts.", "counter", m.PublishErrors)
 	add("tinytunnel_consume_errors_total", "Failed consume attempts.", "counter", m.ConsumeErrors)
 	add("tinytunnel_http_requests_total", "HTTP requests served.", "counter", m.HTTPRequests)
+	add("tinytunnel_ws_connections", "Live WebSocket consumers.", "gauge", uint64(max(m.WSConnections, 0)))
+	add("tinytunnel_ws_connections_total", "WebSocket consumers opened since start.", "counter", m.WSConnectionsTotal)
+	add("tinytunnel_ws_slow_consumers_total", "WebSocket consumers dropped for falling behind.", "counter", m.WSSlowConsumers)
+	b = append(b, "# HELP tinytunnel_http_request_duration_seconds HTTP request latency.\n# TYPE tinytunnel_http_request_duration_seconds histogram\n"...)
+	for i, le := range broker.HTTPDurationBuckets {
+		b = append(b, fmt.Sprintf("tinytunnel_http_request_duration_seconds_bucket{le=\"%g\"} %d\n", le, m.HTTPDuration.Buckets[i])...)
+	}
+	b = append(b, fmt.Sprintf("tinytunnel_http_request_duration_seconds_bucket{le=\"+Inf\"} %d\n", m.HTTPDuration.Count)...)
+	b = append(b, fmt.Sprintf("tinytunnel_http_request_duration_seconds_sum %g\n", m.HTTPDuration.Sum)...)
+	b = append(b, fmt.Sprintf("tinytunnel_http_request_duration_seconds_count %d\n", m.HTTPDuration.Count)...)
 	add("tinytunnel_topics", "Topics currently registered.", "gauge", uint64(st.Topics))
 	add("tinytunnel_partitions", "Partitions currently registered.", "gauge", uint64(st.Partitions))
 	add("tinytunnel_stored_messages", "Messages currently retained.", "gauge", uint64(st.Messages))
