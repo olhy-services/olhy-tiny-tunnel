@@ -47,8 +47,8 @@ existente: o protocolo é dele, documentado em [`docs/API.md`](docs/API.md).
   disco livre, amostrados na leitura — sem goroutine de fundo.
 - `/metrics` no formato Prometheus (contadores, gauges de WebSocket e histograma
   de latência HTTP) e `/healthz` público, que responde `503` durante o shutdown.
-- SDK Go em `pkg/client` e CLI `tinytunnel` no mesmo binário, com `bench` para
-  medir vazão e latência de publicação.
+- SDK Go em `pkg/client`, SDK Node.js em `sdk/nodejs` e CLI `tinytunnel` no
+  mesmo binário, com `bench` para medir vazão e latência de publicação.
 
 ## O que ele não é
 
@@ -65,6 +65,11 @@ existente: o protocolo é dele, documentado em [`docs/API.md`](docs/API.md).
 Se você precisa de replicação entre data centers, transações distribuídas ou
 throughput de milhões de mensagens por segundo, use um dos projetos acima. Se
 precisa de um broker que caiba na cabeça e no servidor, continue lendo.
+
+Um modelo só: tópico com partições e consumer groups cobre fan-out (um grupo por
+serviço), fila (vários consumers no mesmo grupo) e replay (`reset` do offset).
+Não há subjects, exchanges nem bindings; a decisão está na
+[ADR 0009](docs/adr/0009-um-modelo-topico-particao-grupo.md).
 
 ---
 
@@ -193,6 +198,7 @@ broker particionado.
 | `internal/api` | Superfície HTTP e WebSocket, middlewares de auth/CORS/headers/log, handlers e envelopes de erro. |
 | `internal/web` | Console embutido via `go:embed` (HTML, CSS e JS sem build). |
 | `pkg/client` | SDK Go (HTTP e WebSocket) usado pela CLI e disponível para aplicações. |
+| `sdk/nodejs` | SDK Node.js/TypeScript (HTTP e WebSocket), sem dependências de runtime. |
 
 ### Caminho de escrita
 
@@ -494,6 +500,39 @@ devolve uma `*client.Subscription` com `Next`, `Ack`, `Nack`, `NackWithDelay`,
 
 ---
 
+## SDK Node.js
+
+O SDK em [`sdk/nodejs`](sdk/nodejs) é TypeScript, ESM e não tem dependências de
+runtime: usa o `fetch` e o `WebSocket` globais do Node 22. A API espelha o SDK Go;
+a diferença é que a assinatura WebSocket reconecta sozinha, com backoff. Ainda não
+há publicação no npm: instale pelo caminho local (`npm install ./sdk/nodejs`).
+
+```ts
+import { Client } from "@olhy-services/tinytunnel";
+
+const client = new Client({ address: "http://127.0.0.1:8080" });
+
+await client.publish("pedidos", { key: "pedido-42", value: '{"id":42}' });
+
+const subscription = await client.subscribe({
+  topic: "pedidos",
+  group: "billing",
+  consumer: "worker-1",
+});
+
+for await (const message of subscription.messages()) {
+  await handle(message);
+  subscription.ack(message); // ack/nack/extend agrupam por partição
+}
+```
+
+A reconexão retoma do offset commitado no servidor; mensagens em voo são
+reentregues após o visibility timeout. `onEvent` recebe `connected`,
+`subscribed`, `disconnected`, `reconnecting`, `error` e `closed`. Detalhes,
+tabela de métodos e códigos de erro estão no [README do SDK](sdk/nodejs/README.md).
+
+---
+
 ## Configuração
 
 Tudo tem default seguro; o broker sobe sem nenhuma variável. Flags de `serve`
@@ -660,7 +699,8 @@ Limitações atuais, assumidas de propósito:
 
 Roadmap em discussão (nada aqui é promessa):
 
-- reconexão automática no SDK Go, com retomada implícita pelo offset commitado;
+- reconexão automática no SDK Go, com retomada implícita pelo offset commitado
+  (já entregue no SDK Node.js);
 - deduplicação opcional por `msg_id` com janela configurável;
 - `reset` por timestamp (`by_start_time`);
 - drain de WebSocket no shutdown (evento `draining` e espera curta pelo ack);

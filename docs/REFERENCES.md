@@ -64,7 +64,7 @@ Fontes lidas (documentação oficial, versão 2.15):
 
 | NATS | Nós | Leitura |
 |---|---|---|
-| Reconexão automática com backoff, buffer de publicação durante a queda, eventos de conexão (`disconnected`, `reconnected`, `slow_consumer`), `drain` antes de fechar. | `pkg/client` não reconecta; `Subscription.Next` devolve erro e o chamador decide. | **Lacuna real.** O servidor já reentrega o que não foi acked após o visibility timeout, então reconectar é seguro (at-least-once). Ainda não implementado: fica no roadmap do SDK. |
+| Reconexão automática com backoff, buffer de publicação durante a queda, eventos de conexão (`disconnected`, `reconnected`, `slow_consumer`), `drain` antes de fechar. | `pkg/client` (Go) não reconecta; o SDK Node.js reconecta com backoff e eventos de ciclo de vida. | **Entregue no SDK Node.js** (`sdk/nodejs`): a assinatura retoma do offset commitado e reentrega o que estava em voo após o visibility timeout. No SDK Go continua pendente; não há buffer de publicação durante a queda em nenhum dos dois. |
 | `ping_interval`/`max_pings_out` no cliente. | Servidor manda ping a cada 30 s; cliente Gorilla responde. | Equivalente para o nosso caso; sem ação. |
 | CLI `nats` com `pub`, `sub`, `stream`, `consumer`, `bench`, saída tabular e `--json`. | `produce`, `consume`, `topics`, `groups`, `keys`, `health` e `bench`, todos com `--json`. | **`bench` adicionado** nesta rodada (throughput e latência de publicação); cobre o uso prático do dia a dia. |
 | IDs aleatórios (NUID) gerados pela biblioteca. | `consumer_id` é escolhido e validado; offset é o ID implícito da mensagem. | Não há problema a resolver. |
@@ -77,11 +77,33 @@ Fontes lidas (documentação oficial, versão 2.15):
 | Armazenamento em memória ou arquivo, por stream. | Sempre arquivo. | Fora de escopo. |
 | Consumer state em arquivo próprio. | Offsets em `offsets.jsonl` por grupo/tópico. | Equivalente em intenção. |
 
+## Um modelo só: tópico, partição e grupo
+
+A pergunta "vale ter streams + subjects ou filas + exchanges?" está respondida na
+[ADR 0009](adr/0009-um-modelo-topico-particao-grupo.md): **não**. Um broker com
+dois modelos de roteamento dobra a superfície (comandos, console, SDK, semântica
+de entrega) sem um caso de uso concreto que o modelo atual não cubra.
+
+O que os outros modelos chamam de fila ou de fan-out já existe aqui:
+
+| Necessidade | Tiny Tunnel | NATS JetStream | RabbitMQ |
+|---|---|---|---|
+| Fan-out para vários serviços | um consumer group por serviço | várias subscriptions duráveis no mesmo stream | várias filas ligadas na exchange |
+| Dividir trabalho entre réplicas | vários consumers no mesmo grupo | queue group / `MaxAckPending` | vários consumidores na mesma fila |
+| Reprocessar | `reset` do grupo | replay por offset/time | reenfileirar / nova fila |
+| Roteamento | o produtor escolhe o tópico | subject hierárquico com wildcards | routing key + binding |
+| Topologia declarada | só tópicos e grupos | streams, subjects, bindings | exchanges, queues, bindings |
+
+O roteamento fica com o produtor (qual tópico) e o fan-out com o consumidor
+(qual grupo). O broker não guarda um grafo de topologia para versionar e
+inspecionar. Se aparecer um caso que realmente não caiba — por exemplo,
+transformação declarativa encadeada —, ele volta como ADR com o caso escrito.
+
 ## O que não vamos copiar (e por quê)
 
 - **Protocolo de fio NATS**: nosso contrato é HTTP/JSON + WebSocket.
 - **Subjects com wildcard e roteamento por interesse**: usamos tópicos com
-  partições e offsets persistidos.
+  partições e offsets persistidos. A decisão está na [ADR 0009](adr/0009-um-modelo-topico-particao-grupo.md).
 - **Cluster/RAFT**: single-node primeiro; cluster exige ADR novo.
 - **Entidade consumidor persistida no servidor**: duplicaria o estado de offset
   que já temos; `MaxAckPending` global cobre o caso prático.
@@ -98,14 +120,17 @@ Fontes lidas (documentação oficial, versão 2.15):
 | `/healthz` `503` durante o shutdown | `internal/api/server.go`, `cmd/tinytunnel/serve.go` |
 | Histograma HTTP e gauges de WebSocket no `/metrics` | `internal/broker/metrics.go`, `internal/api/middleware.go`, `internal/api/ws.go` |
 | `tinytunnel bench` | `cmd/tinytunnel/bench.go` |
+| SDK Node.js (HTTP + WebSocket, reconexão automática) | `sdk/nodejs` |
+| Modelo único de roteamento registrado | [ADR 0009](adr/0009-um-modelo-topico-particao-grupo.md) |
 
 Decisões que mudaram contrato estão em
-[ADR 0008](adr/0008-controles-de-entrega-do-consumidor.md).
+[ADR 0008](adr/0008-controles-de-entrega-do-consumidor.md) e
+[ADR 0009](adr/0009-um-modelo-topico-particao-grupo.md).
 
 ## Backlog derivado (não implementado)
 
-1. Reconexão automática no SDK WebSocket, com retomada implícita pelo offset
-   commitado (o servidor já reentrega o não confirmado).
+1. Reconexão automática no SDK Go, com retomada implícita pelo offset commitado
+   (o servidor já reentrega o não confirmado; o SDK Node.js já reconecta).
 2. Deduplicação opcional por `msg_id` com janela configurável.
 3. `reset` por timestamp (`by_start_time`).
 4. `--json` nos comandos do CLI.

@@ -38,6 +38,30 @@ jobs:
       - name: go build
         run: go build ./...
 
+  node-sdk:
+    name: node sdk
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk/nodejs
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdk/nodejs/package-lock.json
+
+      - name: npm ci
+        run: npm ci
+
+      - name: typecheck
+        run: npm run typecheck
+
+      - name: test
+        run: npm test
+
   docker:
     name: docker
     runs-on: ubuntu-latest

@@ -660,6 +660,21 @@ o visibility timeout. `extend` renova o prazo sem confirmar; `nack` aceita
 `delay_ms` para adiar a reentrega. O WebSocket usa a atribuição de grupo (não
 aceita `partition` fixa no `subscribe`).
 
+O SDK Node.js ([`sdk/nodejs`](../sdk/nodejs)) expõe o mesmo contrato com
+reconexão automática:
+
+```ts
+const sub = await client.subscribe({
+  topic: "pedidos", group: "billing", consumer: "worker-1",
+  maxMessages: 10, maxWaitMs: 5000,
+});
+
+for await (const message of sub.messages()) {
+  await process(message);
+  sub.ack(message);
+}
+```
+
 O SDK Go expõe esse protocolo em `pkg/client`:
 
 ```go
