@@ -30,6 +30,10 @@ func cmdConsume(args []string) error {
 	noAck := fs.Bool("no-ack", false, "deliver without acknowledging (messages redeliver later)")
 	format := fs.String("format", "table", "output format: table, json or raw")
 	ws := fs.Bool("ws", false, "use the WebSocket streaming protocol instead of long polling")
+	reconnect := fs.Bool("reconnect", true, "reconnect automatically when the WebSocket drops (--ws)")
+	reconnectDelay := fs.Duration("reconnect-delay", 500*time.Millisecond, "first reconnect backoff step (--ws)")
+	maxReconnectDelay := fs.Duration("reconnect-max-delay", 10*time.Second, "reconnect backoff cap (--ws)")
+	reconnectAttempts := fs.Int("reconnect-max-attempts", 0, "give up after N reconnects, 0 = unlimited (--ws)")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -73,7 +77,12 @@ func cmdConsume(args []string) error {
 	defer stop()
 
 	if *ws {
-		return consumeWS(ctx, c, req, *format, *once, *noAck, *r.asJSON)
+		opts := client.DefaultSubscriptionOptions()
+		opts.Reconnect = *reconnect
+		opts.ReconnectDelay = *reconnectDelay
+		opts.MaxReconnectDelay = *maxReconnectDelay
+		opts.MaxReconnectAttempts = *reconnectAttempts
+		return consumeWS(ctx, c, req, opts, *format, *once, *noAck, *r.asJSON)
 	}
 	return consumeHTTP(ctx, c, req, *format, *once, *noAck, *r.asJSON)
 }
@@ -107,11 +116,11 @@ func consumeHTTP(ctx context.Context, c *client.Client, req client.ConsumeReques
 	}
 }
 
-func consumeWS(ctx context.Context, c *client.Client, req client.ConsumeRequest, format string, once, noAck, asJSON bool) error {
+func consumeWS(ctx context.Context, c *client.Client, req client.ConsumeRequest, opts client.SubscriptionOptions, format string, once, noAck, asJSON bool) error {
 	if noAck {
 		warnNoAck()
 	}
-	sub, err := c.Subscribe(ctx, req)
+	sub, err := c.SubscribeWithOptions(ctx, req, opts)
 	if err != nil {
 		return err
 	}

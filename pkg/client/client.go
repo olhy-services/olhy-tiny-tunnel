@@ -125,6 +125,7 @@ type Message struct {
 	Partition int
 	Offset    int64
 	Timestamp time.Time
+	MsgID     string
 	Key       []byte
 	Value     []byte
 	Headers   []Header
@@ -132,19 +133,23 @@ type Message struct {
 }
 
 // PublishMessage is one message to append. Nil Key and Value are stored as
-// absent; empty non-nil slices are stored as empty.
+// absent; empty non-nil slices are stored as empty. MsgID deduplicates
+// publishes inside the broker window.
 type PublishMessage struct {
 	Key       []byte
 	Value     []byte
 	Headers   []Header
 	Partition *int
 	Timestamp time.Time
+	MsgID     string
 }
 
-// PublishResult identifies where a message was stored.
+// PublishResult identifies where a message was stored. Deduped is true when the
+// broker returned an already stored message for the same MsgID.
 type PublishResult struct {
 	Partition int   `json:"partition"`
 	Offset    int64 `json:"offset"`
+	Deduped   bool  `json:"deduped,omitempty"`
 }
 
 // TopicMeta is the persisted topic configuration.
@@ -281,6 +286,7 @@ type ServerInfo struct {
 type Metrics struct {
 	Published      uint64 `json:"published_total"`
 	PublishedBytes uint64 `json:"published_bytes_total"`
+	Deduped        uint64 `json:"deduped_total"`
 	Consumed       uint64 `json:"consumed_total"`
 	Acked          uint64 `json:"acked_total"`
 	Redelivered    uint64 `json:"redelivered_total"`
@@ -539,13 +545,28 @@ func (c *Client) Group(ctx context.Context, topic, group string) (Group, error) 
 	return out, err
 }
 
-// ResetGroup moves committed offsets. offset is "earliest", "latest" or a
-// decimal offset; partition nil means every partition.
-func (c *Client) ResetGroup(ctx context.Context, topic, group string, partition *int, offset string) error {
+// ResetOptions selects the new committed offset of a group reset. Set exactly
+// one of Offset or Timestamp. Partition nil means every partition.
+type ResetOptions struct {
+	Partition *int
+	Offset    string
+	Timestamp *time.Time
+}
+
+// ResetGroup moves committed offsets. Offset accepts "earliest", "latest" or a
+// decimal offset; Timestamp targets the first record at or after the instant.
+func (c *Client) ResetGroup(ctx context.Context, topic, group string, opts ResetOptions) error {
+	if opts.Timestamp == nil && opts.Offset == "" {
+		return errors.New("client: reset needs offset or timestamp")
+	}
+	if opts.Timestamp != nil && opts.Offset != "" {
+		return errors.New("client: reset takes offset or timestamp, not both")
+	}
 	body := struct {
-		Partition *int   `json:"partition"`
-		Offset    string `json:"offset"`
-	}{Partition: partition, Offset: offset}
+		Partition *int       `json:"partition,omitempty"`
+		Offset    string     `json:"offset,omitempty"`
+		Timestamp *time.Time `json:"timestamp,omitempty"`
+	}{Partition: opts.Partition, Offset: opts.Offset, Timestamp: opts.Timestamp}
 	path := "/v1/topics/" + url.PathEscape(topic) + "/groups/" + url.PathEscape(group) + "/reset"
 	return c.do(ctx, http.MethodPost, path, nil, body, nil)
 }
@@ -601,6 +622,7 @@ type wireMessage struct {
 	Partition   int       `json:"partition"`
 	Offset      int64     `json:"offset"`
 	Timestamp   time.Time `json:"timestamp"`
+	MsgID       string    `json:"msg_id"`
 	Key         string    `json:"key"`
 	KeyBase64   string    `json:"key_base64"`
 	Value       string    `json:"value"`
@@ -615,6 +637,7 @@ func (w wireMessage) toMessage() Message {
 		Partition: w.Partition,
 		Offset:    w.Offset,
 		Timestamp: w.Timestamp,
+		MsgID:     w.MsgID,
 		Key:       decodeBinary(w.Key, w.KeyBase64),
 		Value:     decodeBinary(w.Value, w.ValueBase64),
 		Headers:   w.Headers,
@@ -624,6 +647,7 @@ func (w wireMessage) toMessage() Message {
 
 type wirePublishMessage struct {
 	Partition   *int      `json:"partition,omitempty"`
+	MsgID       *string   `json:"msg_id,omitempty"`
 	Key         *string   `json:"key,omitempty"`
 	KeyBase64   *string   `json:"key_base64,omitempty"`
 	Value       *string   `json:"value,omitempty"`
@@ -638,8 +662,14 @@ func toWireMessage(m PublishMessage) (wirePublishMessage, error) {
 	}
 	keyText, keyB64 := encodeBinary(m.Key)
 	valText, valB64 := encodeBinary(m.Value)
+	var msgID *string
+	if m.MsgID != "" {
+		id := m.MsgID
+		msgID = &id
+	}
 	return wirePublishMessage{
 		Partition:   m.Partition,
+		MsgID:       msgID,
 		Key:         keyText,
 		KeyBase64:   keyB64,
 		Value:       valText,

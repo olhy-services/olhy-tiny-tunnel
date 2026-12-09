@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -421,5 +422,260 @@ func TestDataDirLayout(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfg.DataDir, "topics", "layout", "topic.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDedupeMsgID(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.DedupeWindow = time.Minute
+	cfg.AutoCreateTopics = true
+	b := newTestBroker(t, cfg)
+
+	first, err := b.Publish("orders", []PublishMessage{{Value: []byte("one"), MsgID: "order-1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first[0].Deduped || first[0].Offset != 0 {
+		t.Fatalf("first publish: %+v", first[0])
+	}
+	second, err := b.Publish("orders", []PublishMessage{{Value: []byte("one"), MsgID: "order-1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second[0].Deduped || second[0].Offset != first[0].Offset {
+		t.Fatalf("duplicate publish: %+v", second[0])
+	}
+	if got := b.Metrics().Deduped; got != 1 {
+		t.Fatalf("deduped metric = %d", got)
+	}
+
+	// The id is scoped per topic: the same id on another topic is new.
+	other, err := b.Publish("invoices", []PublishMessage{{Value: []byte("one"), MsgID: "order-1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other[0].Deduped {
+		t.Fatalf("msg_id leaked across topics: %+v", other[0])
+	}
+
+	// A duplicate inside one batch stores nothing new.
+	batch, err := b.Publish("orders", []PublishMessage{
+		{Value: []byte("two"), MsgID: "order-2"},
+		{Value: []byte("two"), MsgID: "order-2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if batch[0].Deduped || !batch[1].Deduped || batch[0].Offset != batch[1].Offset {
+		t.Fatalf("batch duplicate: %+v", batch)
+	}
+
+	st, err := b.GetTopic("orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Messages != 2 {
+		t.Fatalf("stored messages = %d, want 2", st.Messages)
+	}
+
+	out, err := b.Consume(ConsumeRequest{Topic: "orders", Group: "g", Consumer: "c", MaxMessages: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Messages) != 2 || out.Messages[0].MsgID != "order-1" {
+		t.Fatalf("consumed: %+v", out.Messages)
+	}
+	var headers int
+	for _, h := range out.Messages[0].Headers {
+		if h.Key == MsgIDHeader {
+			headers++
+			if h.Value != "order-1" {
+				t.Fatalf("header value = %q", h.Value)
+			}
+		}
+	}
+	if headers != 1 {
+		t.Fatalf("msg id header count = %d", headers)
+	}
+
+	if _, err := b.Publish("orders", []PublishMessage{{Value: []byte("x"), MsgID: "bad\nid"}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected invalid msg id, got %v", err)
+	}
+	long := make([]byte, MaxMsgIDBytes+1)
+	for i := range long {
+		long[i] = 'a'
+	}
+	if _, err := b.Publish("orders", []PublishMessage{{Value: []byte("x"), MsgID: string(long)}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected long msg id error, got %v", err)
+	}
+}
+
+func TestDedupeDisabled(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.DedupeWindow = 0
+	cfg.AutoCreateTopics = true
+	b := newTestBroker(t, cfg)
+	for i := 0; i < 2; i++ {
+		res, err := b.Publish("orders", []PublishMessage{{Value: []byte("x"), MsgID: "same"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res[0].Deduped {
+			t.Fatalf("dedupe should be off: %+v", res[0])
+		}
+	}
+}
+
+func TestResetGroupByTimestamp(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AutoCreateTopics = true
+	b := newTestBroker(t, cfg)
+
+	base := time.Now().UTC().Truncate(time.Millisecond)
+	msgs := make([]PublishMessage, 3)
+	for i := range msgs {
+		msgs[i] = PublishMessage{
+			Value:     []byte("v"),
+			Timestamp: base.Add(time.Duration(i) * time.Second),
+		}
+	}
+	if _, err := b.Publish("events", msgs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Consume(ConsumeRequest{Topic: "events", Group: "g", Consumer: "c", MaxMessages: 10}); err != nil {
+		t.Fatal(err)
+	}
+
+	at := base.Add(1500 * time.Millisecond)
+	if err := b.ResetGroup("g", "events", nil, "", &at); err != nil {
+		t.Fatal(err)
+	}
+	st, err := b.GetGroup("g", "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Partitions[0].Committed != 2 {
+		t.Fatalf("committed = %d, want 2", st.Partitions[0].Committed)
+	}
+
+	// A time after every record lands on the next offset.
+	after := base.Add(time.Hour)
+	if err := b.ResetGroup("g", "events", nil, "", &after); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = b.GetGroup("g", "events")
+	if st.Partitions[0].Committed != 3 {
+		t.Fatalf("committed = %d, want 3", st.Partitions[0].Committed)
+	}
+
+	if err := b.ResetGroup("g", "events", nil, "earliest", &after); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected both-targets error, got %v", err)
+	}
+}
+
+func TestDedupeConcurrentPublishersStoreOnce(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.DedupeWindow = time.Minute
+	cfg.AutoCreateTopics = true
+	b := newTestBroker(t, cfg)
+
+	const publishers = 24
+	var wg sync.WaitGroup
+	errs := make(chan error, publishers)
+	deduped := make(chan bool, publishers)
+	for i := 0; i < publishers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := b.Publish("orders", []PublishMessage{{Value: []byte("once"), MsgID: "same-id"}})
+			if err != nil {
+				errs <- err
+				return
+			}
+			deduped <- res[0].Deduped
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(deduped)
+	for err := range errs {
+		t.Fatalf("publish: %v", err)
+	}
+	stored, duplicates := 0, 0
+	for wasDeduped := range deduped {
+		if wasDeduped {
+			duplicates++
+		} else {
+			stored++
+		}
+	}
+	if stored != 1 || duplicates != publishers-1 {
+		t.Fatalf("stored=%d duplicates=%d, want 1 and %d", stored, duplicates, publishers-1)
+	}
+	st, err := b.GetTopic("orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Messages != 1 {
+		t.Fatalf("stored messages = %d, want 1", st.Messages)
+	}
+}
+
+func TestDedupeWindowExpires(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.DedupeWindow = 30 * time.Millisecond
+	cfg.AutoCreateTopics = true
+	b := newTestBroker(t, cfg)
+
+	if _, err := b.Publish("orders", []PublishMessage{{Value: []byte("a"), MsgID: "id"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b.dedupe.size() != 1 {
+		t.Fatalf("dedupe entries = %d, want 1", b.dedupe.size())
+	}
+	b.dedupe.prune(time.Now().Add(10 * time.Millisecond))
+	if b.dedupe.size() != 1 {
+		t.Fatal("entry was pruned before its window elapsed")
+	}
+	b.dedupe.prune(time.Now().Add(100 * time.Millisecond))
+	if b.dedupe.size() != 0 {
+		t.Fatalf("dedupe entries = %d, want 0", b.dedupe.size())
+	}
+	res, err := b.Publish("orders", []PublishMessage{{Value: []byte("a"), MsgID: "id"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[0].Deduped || res[0].Offset != 1 {
+		t.Fatalf("publish after the window: %+v", res[0])
+	}
+}
+
+func TestReservedHeaderIsNeverTakenFromTheCaller(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AutoCreateTopics = true
+	b := newTestBroker(t, cfg)
+	forged := []logstore.Header{{Key: MsgIDHeader, Value: "forged"}, {Key: "trace", Value: "1"}}
+	if _, err := b.Publish("orders", []PublishMessage{{Value: []byte("a"), Headers: forged}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Publish("orders", []PublishMessage{{
+		Value:   []byte("b"),
+		Headers: []logstore.Header{{Key: MsgIDHeader, Value: "forged"}},
+		MsgID:   "real",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := b.Consume(ConsumeRequest{Topic: "orders", Group: "g", Consumer: "c", MaxMessages: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Messages[0].MsgID != "" {
+		t.Fatalf("forged id was kept: %q", out.Messages[0].MsgID)
+	}
+	if len(out.Messages[0].Headers) != 1 || out.Messages[0].Headers[0].Key != "trace" {
+		t.Fatalf("headers = %+v", out.Messages[0].Headers)
+	}
+	if out.Messages[1].MsgID != "real" {
+		t.Fatalf("msg id = %q, want real", out.Messages[1].MsgID)
 	}
 }

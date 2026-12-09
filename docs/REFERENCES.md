@@ -25,7 +25,7 @@ Fontes lidas (documentação oficial, versão 2.15):
 | NATS (JetStream) | Nós | Leitura |
 |---|---|---|
 | Consumidor é uma entidade nomeada e persistida no servidor, com estado próprio (ack floor, pendências, redelivery, filtros). | Grupo + `consumer_id` efêmero; o estado persistido é só o offset commitado por partição. | O modelo deles permite configurar política de entrega por consumidor. O nosso prende tudo na configuração global do broker. Copiar a entidade inteira agora seria um segundo modelo de estado para manter; não vale. |
-| `DeliverPolicy`: `all`, `last`, `new`, `by_start_sequence`, `by_start_time`, `last_per_subject`. | `reset` aceita `earliest`, `latest` ou um offset numérico. | Lacuna real: não existe "começar de um instante". Baixo custo adicionar `reset` com timestamp, mas não é necessário para a primeira versão. |
+| `DeliverPolicy`: `all`, `last`, `new`, `by_start_sequence`, `by_start_time`, `last_per_subject`. | `reset` aceita `earliest`, `latest`, um offset numérico ou `timestamp`. | **Adotado**: `reset` por horário grava no grupo o primeiro offset publicado a partir do instante, em uma partição ou em todas. Sem `by_start_sequence` explícito — um offset numérico já cobre isso. Ver ADR 0011. |
 | Filtros por subject; um stream serve vários consumidores com recortes diferentes. | Um grupo pertence a um tópico; sem filtro por header. | Fora de escopo: filtro por header em consumer group é feature nova, não correção. |
 | `MaxAckPending` limita mensagens em voo por consumidor. | Sem limite: um consumidor pode pedir 1000 e segurar 1000. | **Adotado como configuração opcional** (`TINYTUNNEL_MAX_ACK_PENDING`, 0 = ilimitado). Ver ADR 0008. |
 | Poll vazio é normal: `408` (expirou) ou `404` (sem mensagem) não são erro. | `consume` com `max_wait_ms` devolve `messages: []` e `lag`. | Já estamos corretos: lista vazia não é erro. Documentado no `docs/API.md`. |
@@ -38,15 +38,15 @@ Fontes lidas (documentação oficial, versão 2.15):
 | `InProgress` renova o `AckWait` sem confirmar. | **Implementado nesta rodada**: `POST .../extend` e comando `extend` no WebSocket. | Fecha a lacuna mais citada por quem processa mensagem lenta. |
 | `Nak` reentrega; `NakWithDelay` reentrega depois de um atraso; `Term` encerra a reentrega. | `nack` com `requeue`; sem atraso; `requeue=false` ou orçamento esgotado vai para `<topic>.dlq`. | **Implementado**: `delay_ms` no nack e backoff exponencial na reentrega por visibility timeout. `Term` ≈ `requeue=false` (vai para DLQ em vez de sumir). Ver ADR 0008. |
 | `MaxDeliver` por consumidor; `BackOff` com lista de intervalos por tentativa. | `TINYTUNNEL_MAX_ATTEMPTS` global; visibility timeout fixo. | Backoff agora é exponencial sobre o visibility timeout, limitado a 5 min. Lista customizada por consumidor não vale o estado extra. |
-| Deduplicação por `Nats-Msg-Id` com janela de duplicados (2 min por padrão). | Não existe deduplicação; a entrega é at-least-once e o consumidor deve ser idempotente. | **Lacuna consciente.** Implementar dedupe exige índice de IDs com expiração no `logstore`; fica registrado no roadmap, não entra agora. |
+| Deduplicação por `Nats-Msg-Id` com janela de duplicados (2 min por padrão). | **Implementado nesta rodada**: `msg_id` opcional no publish, header reservado `x-msg-id`, janela em memória configurável (`TINYTUNNEL_DEDUPE_WINDOW_MS`, padrão 2 min), publish repetido devolve o offset original com `deduped: true`. | **Adotado com escopo menor**: a janela é por processo e reinicia no restart, então não é exactly-once. O consumidor continua responsável por idempotência de negócio. Ver ADR 0010. |
 | Ordered consumer: efêmero, sem ack, reinicia na primeira lacuna. | Ordem garantida dentro da partição; commit contíguo detecta lacuna e não avança. | Nossa ordem é mais simples e suficiente. Não copiar o conceito de ordered consumer. |
 
 ### 3. Saúde, ciclo de vida e configuração
 
 | NATS | Nós | Leitura |
 |---|---|---|
-| `/healthz` responde `200` saudável e `503` doente; é o mesmo endpoint que o Kubernetes usa. | `/healthz` sempre `200`. | **Corrigido**: durante o shutdown o endpoint responde `503` com `status: "draining"`, antes de fechar o listener. Readiness deixa de mentir. |
-| Lame duck mode drena conexões antes de encerrar. | `srv.Shutdown` com timeout; WebSocket é cortado. | O `503` cobre o essencial. Drain de WebSocket (avisar o cliente e esperar o ack) fica como próximo passo; não fingimos que existe. |
+| `/healthz` responde `200` saudável e `503` doente; é o mesmo endpoint que o Kubernetes usa. | `/healthz` responde `200` com `status: "ok"` e `503` com `status: "draining"` no shutdown. | **Equivalente** ao que o Kubernetes espera; readiness deixa de mentir. |
+| Lame duck mode drena conexões antes de encerrar. | **Implementado nesta rodada**: no shutdown o servidor rejeita novas conexões `/v1/ws`, emite `draining` nas sessões ativas, para de buscar lotes, aceita ack/nack/extend do que já foi entregue e fecha após o ack pendente zerar ou `TINYTUNNEL_DRAIN_TIMEOUT_MS` (5 s). | Fecha a lacuna de cortar o WebSocket no meio de um lote. O processo espera `WaitDrained` antes de sair. Ver ADR 0012. |
 | Config aceita dry-run (`-t`) e reload por `SIGHUP`, com lista explícita do que é recarregável. | Configuração só por flags/env, lida no boot; mudança exige reiniciar. | **Decisão mantida**: reload ao vivo exige reconciliação de partições, retenção e tempo de vida — muito risco para pouco ganho agora. Registrado como não-objetivo. |
 | Porta de monitoração separada (`-m 8222`), sem autenticação por padrão. | Mesma porta, tudo passa por auth; `/healthz` é público e o resto exige papel `read`. | **Não copiar o padrão inseguro.** Nossa escolha é deliberada; documentada no README. Quem quiser porta separada põe um proxy na frente. |
 
@@ -64,7 +64,7 @@ Fontes lidas (documentação oficial, versão 2.15):
 
 | NATS | Nós | Leitura |
 |---|---|---|
-| Reconexão automática com backoff, buffer de publicação durante a queda, eventos de conexão (`disconnected`, `reconnected`, `slow_consumer`), `drain` antes de fechar. | `pkg/client` (Go) não reconecta; o SDK Node.js reconecta com backoff e eventos de ciclo de vida. | **Entregue no SDK Node.js** (`sdk/nodejs`): a assinatura retoma do offset commitado e reentrega o que estava em voo após o visibility timeout. No SDK Go continua pendente; não há buffer de publicação durante a queda em nenhum dos dois. |
+| Reconexão automática com backoff, buffer de publicação durante a queda, eventos de conexão (`disconnected`, `reconnected`, `slow_consumer`), `drain` antes de fechar. | **Implementado nesta rodada nos dois SDKs**: assinatura WebSocket reconecta com backoff (500 ms→10 s), re-subscribe no offset commitado, eventos `connected`, `subscribed`, `disconnected`, `reconnecting`, `draining`, `error` e `closed`. No SDK Go, `SubscribeWithOptions` controla tentativas e `DefaultSubscriptionOptions` liga a reconexão. | Falta só o buffer de publicação durante a queda; o resto da lacuna está fechado. Ver ADR 0012. |
 | `ping_interval`/`max_pings_out` no cliente. | Servidor manda ping a cada 30 s; cliente Gorilla responde. | Equivalente para o nosso caso; sem ação. |
 | CLI `nats` com `pub`, `sub`, `stream`, `consumer`, `bench`, saída tabular e `--json`. | `produce`, `consume`, `topics`, `groups`, `keys`, `health` e `bench`, todos com `--json`. | **`bench` adicionado** nesta rodada (throughput e latência de publicação); cobre o uso prático do dia a dia. |
 | IDs aleatórios (NUID) gerados pela biblioteca. | `consumer_id` é escolhido e validado; offset é o ID implícito da mensagem. | Não há problema a resolver. |
@@ -114,6 +114,10 @@ transformação declarativa encadeada —, ele volta como ADR com o caso escrito
 
 | Mudança | Onde |
 |---|---|
+| Dedupe por `msg_id` com janela configurável e métrica `deduped_total` | `internal/broker/dedupe.go`, `internal/broker/broker.go`, `internal/api/messages.go` |
+| `reset` de grupo por timestamp | `internal/logstore/log.go`, `internal/broker/group.go`, `internal/api/handlers_groups.go`, `cmd/tinytunnel/groups.go` |
+| Drain de WebSocket no shutdown com evento `draining` | `internal/api/server.go`, `internal/api/ws.go`, `cmd/tinytunnel/serve.go` |
+| Reconexão automática no SDK Go com eventos e retomada | `pkg/client/ws.go`, `cmd/tinytunnel/consume.go` |
 | `extend` (in-progress) por HTTP, WebSocket e SDK | `internal/broker/group.go`, `internal/api/handlers_groups.go`, `pkg/client/client.go` |
 | Nack com `delay_ms` e backoff exponencial | `internal/broker/group.go`, `internal/api/handlers_groups.go` |
 | Limite opcional de mensagens em voo por consumidor | `internal/config`, `internal/broker/group.go` |
@@ -124,15 +128,14 @@ transformação declarativa encadeada —, ele volta como ADR com o caso escrito
 | Modelo único de roteamento registrado | [ADR 0009](adr/0009-um-modelo-topico-particao-grupo.md) |
 
 Decisões que mudaram contrato estão em
-[ADR 0008](adr/0008-controles-de-entrega-do-consumidor.md) e
-[ADR 0009](adr/0009-um-modelo-topico-particao-grupo.md).
+[ADR 0008](adr/0008-controles-de-entrega-do-consumidor.md),
+[ADR 0009](adr/0009-um-modelo-topico-particao-grupo.md),
+[ADR 0010](adr/0010-dedupe-por-msg-id-em-memoria.md),
+[ADR 0011](adr/0011-reset-por-timestamp.md) e
+[ADR 0012](adr/0012-drain-de-websocket-e-reconexao.md).
 
 ## Backlog derivado (não implementado)
 
-1. Reconexão automática no SDK Go, com retomada implícita pelo offset commitado
-   (o servidor já reentrega o não confirmado; o SDK Node.js já reconecta).
-2. Deduplicação opcional por `msg_id` com janela configurável.
-3. `reset` por timestamp (`by_start_time`).
-4. `--json` nos comandos do CLI.
-5. Drain de WebSocket no shutdown: evento `draining`, espera curta pelo ack.
-6. Filtro por header em consumer group (feature, não correção).
+1. Filtro por header em consumer group (feature, não correção).
+2. Buffer de publicação no cliente durante a queda de conexão.
+3. Mais testes de caos em recuperação de segmento.

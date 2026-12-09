@@ -18,6 +18,7 @@ type Message struct {
 	Partition int               `json:"partition"`
 	Offset    int64             `json:"offset"`
 	Timestamp time.Time         `json:"timestamp"`
+	MsgID     string            `json:"msg_id,omitempty"`
 	Key       []byte            `json:"-"`
 	Value     []byte            `json:"-"`
 	Headers   []logstore.Header `json:"headers,omitempty"`
@@ -248,11 +249,14 @@ func (g *consumerGroup) toDLQLocked(partition int, offset int64, attempts int, r
 		logstore.Header{Key: "x-error", Value: reason},
 		logstore.Header{Key: "x-failed-at", Value: time.Now().UTC().Format(time.RFC3339Nano)},
 	)
+	// The dead letter copy keeps the original id so a consumer can still
+	// trace the message by msg_id.
 	_, err = dlq.Publish([]PublishMessage{{
 		Key:       rec.Key,
 		Value:     rec.Value,
 		Headers:   headers,
 		Timestamp: time.Now().UTC(),
+		MsgID:     MsgIDFromHeaders(rec.Headers),
 	}})
 	if err != nil {
 		g.b.logger.Error("publish to dead letter topic", "topic", g.topic.meta.Name, "error", err)
@@ -422,6 +426,7 @@ func (g *consumerGroup) collect(consumer string, max int) (ConsumeResult, bool, 
 				Partition: p,
 				Offset:    recs[0].Offset,
 				Timestamp: recs[0].Timestamp,
+				MsgID:     MsgIDFromHeaders(recs[0].Headers),
 				Key:       recs[0].Key,
 				Value:     recs[0].Value,
 				Headers:   recs[0].Headers,
@@ -456,6 +461,7 @@ func (g *consumerGroup) collect(consumer string, max int) (ConsumeResult, bool, 
 					Partition: p,
 					Offset:    rec.Offset,
 					Timestamp: rec.Timestamp,
+					MsgID:     MsgIDFromHeaders(rec.Headers),
 					Key:       rec.Key,
 					Value:     rec.Value,
 					Headers:   rec.Headers,
@@ -697,13 +703,20 @@ func (g *consumerGroup) Nack(partition int, offsets []int64, requeue bool, delay
 	return ps.commit, nil
 }
 
-// Reset moves the committed offset of one or all partitions. offset accepts
-// "earliest", "latest" or a numeric offset.
-func (g *consumerGroup) Reset(partition *int, offset string) error {
+// Reset moves the committed offset of one or all partitions. When timestamp is
+// set, the target is the first record at or after it and offset is ignored.
+// Otherwise offset accepts "earliest", "latest" or a numeric offset.
+func (g *consumerGroup) Reset(partition *int, offset string, timestamp *time.Time) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closed {
 		return ErrClosed
+	}
+	if timestamp == nil && offset == "" {
+		return fmt.Errorf("%w: offset or timestamp is required", ErrInvalid)
+	}
+	if timestamp != nil && offset != "" {
+		return fmt.Errorf("%w: use offset or timestamp, not both", ErrInvalid)
 	}
 	targets := make([]int, 0, 1)
 	if partition != nil {
@@ -719,20 +732,28 @@ func (g *consumerGroup) Reset(partition *int, offset string) error {
 	for _, p := range targets {
 		lg := g.topic.logs[p]
 		var value int64
-		switch offset {
-		case "earliest":
-			value = lg.OldestOffset()
-		case "latest":
-			value = lg.NextOffset()
-		default:
-			v, err := strconv.ParseInt(offset, 10, 64)
+		if timestamp != nil {
+			v, err := lg.OffsetForTimestamp(*timestamp)
 			if err != nil {
-				return fmt.Errorf("%w: offset must be earliest, latest or a number", ErrInvalid)
+				return err
 			}
 			value = v
-		}
-		if value < lg.OldestOffset() || value > lg.NextOffset() {
-			return fmt.Errorf("%w: offset %d out of range [%d, %d]", ErrInvalid, value, lg.OldestOffset(), lg.NextOffset())
+		} else {
+			switch offset {
+			case "earliest":
+				value = lg.OldestOffset()
+			case "latest":
+				value = lg.NextOffset()
+			default:
+				v, err := strconv.ParseInt(offset, 10, 64)
+				if err != nil {
+					return fmt.Errorf("%w: offset must be earliest, latest or a number", ErrInvalid)
+				}
+				value = v
+			}
+			if value < lg.OldestOffset() || value > lg.NextOffset() {
+				return fmt.Errorf("%w: offset %d out of range [%d, %d]", ErrInvalid, value, lg.OldestOffset(), lg.NextOffset())
+			}
 		}
 		ps := g.parts[p]
 		ps.commit = value

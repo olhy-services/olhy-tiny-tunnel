@@ -129,8 +129,9 @@ func (s *Server) nack(w http.ResponseWriter, r *http.Request) {
 }
 
 type resetGroupRequest struct {
-	Partition *int   `json:"partition"`
-	Offset    string `json:"offset"`
+	Partition *int       `json:"partition"`
+	Offset    string     `json:"offset"`
+	Timestamp *time.Time `json:"timestamp"`
 }
 
 func (s *Server) resetGroup(w http.ResponseWriter, r *http.Request) {
@@ -140,11 +141,15 @@ func (s *Server) resetGroup(w http.ResponseWriter, r *http.Request) {
 	if !s.decodeJSON(w, r, &req) {
 		return
 	}
-	if req.Offset == "" {
-		writeError(w, http.StatusBadRequest, "invalid_request", "offset is required (earliest, latest or a number)")
+	if req.Offset == "" && req.Timestamp == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "offset or timestamp is required")
 		return
 	}
-	if err := s.broker.ResetGroup(group, topic, req.Partition, req.Offset); err != nil {
+	if req.Offset != "" && req.Timestamp != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "use offset or timestamp, not both")
+		return
+	}
+	if err := s.broker.ResetGroup(group, topic, req.Partition, req.Offset, req.Timestamp); err != nil {
 		s.writeBrokerError(w, err)
 		return
 	}
@@ -152,7 +157,11 @@ func (s *Server) resetGroup(w http.ResponseWriter, r *http.Request) {
 	if req.Partition != nil {
 		target = fmt.Sprintf("%s partition %d", group, *req.Partition)
 	}
-	s.record(r, "group.reset", target, "offset="+req.Offset)
+	detail := "offset=" + req.Offset
+	if req.Timestamp != nil {
+		detail = "timestamp=" + req.Timestamp.UTC().Format(time.RFC3339Nano)
+	}
+	s.record(r, "group.reset", target, detail)
 	st, err := s.broker.GetGroup(group, topic)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "reset"})

@@ -12,6 +12,7 @@
     loadSeq: 0,
     messages: [],
     msgCursor: null,
+    draining: false,
   };
 
   const view = $("#view");
@@ -143,9 +144,27 @@
   function setConn(ok) {
     const el = $("#conn-state");
     if (!el) return;
-    el.classList.toggle("ok", !!ok);
+    el.classList.toggle("ok", !!ok && !state.draining);
     el.classList.toggle("bad", !ok);
-    $(".conn-label", el).textContent = ok ? "conectado" : "sem conexão";
+    el.classList.toggle("draining", !!ok && state.draining);
+    $(".conn-label", el).textContent = ok ? (state.draining ? "em drenagem" : "conectado") : "sem conexão";
+  }
+
+  // /healthz is public and answers 503 while the broker drains WebSocket
+  // consumers, so the indicator can warn before a request fails.
+  async function checkHealth() {
+    let draining = false;
+    try {
+      const res = await fetch("/healthz", { headers: { Accept: "application/json" } });
+      const body = res.ok || res.status === 503 ? await res.json() : null;
+      draining = !!(body && body.status === "draining");
+    } catch (err) {
+      return;
+    }
+    if (draining !== state.draining) {
+      state.draining = draining;
+      setConn(true);
+    }
   }
 
   /* ---------- notifications ---------- */
@@ -299,6 +318,7 @@
       (data.auth_enabled ? "autenticação ativa" : "acesso aberto — configure TINYTUNNEL_API_KEYS") + "</span></div>" +
       '<div class="panel-body flush"><div class="table-wrap"><table><thead><tr><th>Métrica</th><th class="num">Total</th><th>Observação</th></tr></thead><tbody>',
       counterRow("Publicadas", m.published_total, "mensagens aceitas"),
+      counterRow("Duplicatas suprimidas", m.deduped_total, "msg_id repetido dentro da janela de deduplicação"),
       counterRow("Consumidas", m.consumed_total, "entregues a consumidores"),
       counterRow("Confirmadas (ack)", m.acked_total, "processadas e confirmadas"),
       counterRow("Reentregues", m.redelivered_total, "tempo de visibilidade ou nack"),
@@ -319,6 +339,8 @@
       kv("Tempo de visibilidade", fmtMs(data.limits.visibility_timeout_ms)) +
       kv("Tentativas por mensagem", fmtInt(data.limits.max_attempts)) +
       kv("Sessão de consumidor", fmtMs(data.limits.session_timeout_ms)) +
+      kv("Janela de deduplicação", data.limits.dedupe_window_ms ? fmtMs(data.limits.dedupe_window_ms) : "desativada") +
+      kv("Espera de drenagem (WebSocket)", fmtMs(data.limits.drain_timeout_ms)) +
       kv("Partições padrão", fmtInt(data.limits.default_partitions)) +
       kv("Retenção padrão", fmtMs(data.limits.default_retention_ms)) +
       kv("Criação automática de tópico", data.limits.auto_create_topics ? "sim" : "não") +
@@ -676,6 +698,7 @@
         "<tr data-msg-index=\"" + (startIndex + i) + "\" style=\"cursor:pointer\" title=\"Abrir mensagem\">",
         '<td class="num">' + fmtInt(m.offset) + "</td>",
         '<td class="nowrap muted">' + esc(fmtDate(m.timestamp)) + "</td>",
+        '<td class="preview">' + (m.msg_id ? esc(m.msg_id) : '<span class="muted">—</span>') + "</td>",
         '<td class="preview">' + (m.key_base64 ? '<span class="muted">base64</span>' : esc(m.key || "—")) + "</td>",
         '<td class="preview">' + preview(m) + "</td>",
         '<td class="num">' + fmtInt((m.headers || []).length) + "</td>",
@@ -683,7 +706,7 @@
         "</tr>",
       ].join(""));
       $("#msg-table").innerHTML = msgs.length
-        ? '<div class="table-wrap"><table><thead><tr><th class="num">Offset</th><th>Horário</th><th>Chave</th><th>Valor</th>' +
+        ? '<div class="table-wrap"><table><thead><tr><th class="num">Offset</th><th>Horário</th><th>msg_id</th><th>Chave</th><th>Valor</th>' +
           '<th class="num">Headers</th><th class="num">Tentativas</th></tr></thead><tbody>' + rows.join("") + "</tbody></table></div>"
         : empty("Nenhuma mensagem neste intervalo", "Ajuste o offset ou publique uma mensagem.");
       $("#msg-more").hidden = msgs.length < limit;
@@ -699,6 +722,8 @@
       partition: m.partition,
       offset: m.offset,
       timestamp: m.timestamp,
+      // Undefined properties are omitted by JSON.stringify.
+      msg_id: m.msg_id || undefined,
       key: m.key_base64 ? { base64: m.key_base64 } : (m.key || null),
       value: m.value_base64 ? { base64: m.value_base64 } : (m.value || null),
       headers: m.headers || [],
@@ -721,22 +746,30 @@
       body: [
         '<div class="row"><label class="field narrow"><span>Partição</span><select name="partition">' + options + "</select></label>" +
         '<label class="field"><span>Chave (opcional)</span><input name="key" autocomplete="off" placeholder="chave de particionamento"></label></div>',
+        '<label class="field"><span>msg_id (opcional)</span><input name="msg_id" autocomplete="off" maxlength="256" placeholder="idempotência dentro da janela de deduplicação"></label>',
         '<label class="field"><span>Valor</span><textarea name="value" rows="6" placeholder="conteúdo da mensagem"></textarea></label>',
-        '<p class="hint">Com chave, o particionamento é por hash; sem chave, round-robin. Sem partição explícita o broker decide.</p>',
+        '<p class="hint">Com chave, o particionamento é por hash; sem chave, round-robin. Sem partição explícita o broker decide. ' +
+        "Com <code>msg_id</code>, reenviar a mesma mensagem dentro da janela devolve o offset original em vez de gravar de novo.</p>",
       ].join(""),
       submitLabel: "Publicar",
       onSubmit: async (fd) => {
         const msg = { value: String(fd.get("value") || "") };
         const key = String(fd.get("key") || "");
+        const msgId = String(fd.get("msg_id") || "");
         const partition = String(fd.get("partition") || "").trim();
         if (key) msg.key = key;
+        if (msgId) msg.msg_id = msgId;
         if (partition !== "") msg.partition = Number(partition);
         const res = await api("/v1/topics/" + encodeURIComponent(topic) + "/messages", {
           method: "POST",
           body: JSON.stringify({ messages: [msg] }),
         });
         const first = (res.published || [])[0];
-        toast(first ? "Publicada na partição " + first.partition + ", offset " + first.offset + "." : "Mensagem publicada.");
+        if (first && first.deduped) {
+          toast("Duplicata suprimida: o msg_id já estava na partição " + first.partition + ", offset " + first.offset + ".", "warn");
+        } else {
+          toast(first ? "Publicada na partição " + first.partition + ", offset " + first.offset + "." : "Mensagem publicada.");
+        }
         route(true);
       },
     });
@@ -806,10 +839,14 @@
       '<option value="">todas</option>' + (g.partitions || []).map((p) => '<option value="' + p.partition + '">' + p.partition + "</option>").join("") +
       "</select></label>" +
       '<label class="field narrow"><span>Destino</span><select name="mode">' +
-      '<option value="earliest">earliest</option><option value="latest">latest</option><option value="number">número</option>' +
+      '<option value="earliest">earliest</option><option value="latest">latest</option>' +
+      '<option value="number">número</option><option value="timestamp">timestamp</option>' +
       "</select></label>" +
       '<label class="field narrow"><span>Offset</span><input name="offset" type="number" min="0" placeholder="somente número"></label>' +
+      '<label class="field"><span>Horário</span><input name="timestamp" type="datetime-local" step="1"></label>' +
       '<button class="btn" type="submit">Aplicar</button></form>' +
+      '<p class="hint">Escolha um destino só: <code>earliest</code>, <code>latest</code>, um offset numérico ou um horário. ' +
+      "Com horário, o grupo assume o primeiro offset gravado a partir dele, nesta partição ou em todas.</p>" +
       '<hr class="divider"><div class="actions" style="margin-top:10px">' +
       '<button class="btn danger" type="button" id="delete-group">Excluir grupo</button></div></div></div>',
     ].join("");
@@ -819,15 +856,30 @@
       const fd = new FormData(e.target);
       const mode = String(fd.get("mode"));
       const partition = String(fd.get("partition") || "");
-      const offset = mode === "number" ? String(fd.get("offset") || "").trim() : mode;
-      if (mode === "number" && !offset) {
-        toast("Informe o offset numérico.", "warn");
-        return;
+      const body = {};
+      if (mode === "number") {
+        const offset = String(fd.get("offset") || "").trim();
+        if (!offset) {
+          toast("Informe o offset numérico.", "warn");
+          return;
+        }
+        body.offset = offset;
+      } else if (mode === "timestamp") {
+        const raw = String(fd.get("timestamp") || "").trim();
+        const when = raw ? new Date(raw) : null;
+        if (!when || isNaN(when.getTime())) {
+          toast("Informe um horário válido.", "warn");
+          return;
+        }
+        body.timestamp = when.toISOString();
+      } else {
+        body.offset = mode;
       }
+      if (partition !== "") body.partition = Number(partition);
       try {
         await api("/v1/topics/" + enc + "/groups/" + encodeURIComponent(name) + "/reset", {
           method: "POST",
-          body: JSON.stringify({ partition: partition === "" ? null : Number(partition), offset: offset }),
+          body: JSON.stringify(body),
         });
         toast("Offset reposicionado.");
         route(true);
@@ -986,6 +1038,8 @@
       kv("Tempo de visibilidade", fmtMs(data.limits.visibility_timeout_ms)),
       kv("Máximo de tentativas", fmtInt(data.limits.max_attempts)),
       kv("Timeout de sessão", fmtMs(data.limits.session_timeout_ms)),
+      kv("Janela de deduplicação", data.limits.dedupe_window_ms ? fmtMs(data.limits.dedupe_window_ms) : "desativada"),
+      kv("Espera de drenagem (WebSocket)", fmtMs(data.limits.drain_timeout_ms)),
       kv("Partições padrão", fmtInt(data.limits.default_partitions)),
       kv("Retenção padrão", fmtMs(data.limits.default_retention_ms)),
       kv("Criação automática", data.limits.auto_create_topics ? "sim" : "não"),
@@ -1048,6 +1102,7 @@
   function showApp() {
     login.hidden = true;
     app.hidden = false;
+    checkHealth();
   }
 
   $("#login-form").addEventListener("submit", async (e) => {
@@ -1082,7 +1137,8 @@
 
   // Auto refresh the read-only views, never while typing or with a dialog open.
   setInterval(() => {
-    if (document.hidden || modal.open) return;
+    if (document.hidden || modal.open || app.hidden) return;
+    checkHealth();
     const active = document.activeElement;
     if (active && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
     const r = parseHash();

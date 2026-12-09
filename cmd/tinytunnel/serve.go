@@ -66,6 +66,8 @@ func cmdServe(args []string) error {
 	visibility := fs.Duration("visibility-timeout", cfg.VisibilityTimeout, "redelivery timeout for unacknowledged messages")
 	maxAttempts := fs.Int("max-attempts", cfg.MaxAttempts, "delivery attempts before dead letter")
 	maxAckPending := fs.Int("max-ack-pending", cfg.MaxAckPending, "in-flight messages per consumer (0 = unlimited)")
+	dedupeWindow := fs.Duration("dedupe-window", cfg.DedupeWindow, "publish deduplication window by msg_id (0 = disabled)")
+	drainTimeout := fs.Duration("drain-timeout", cfg.DrainTimeout, "time a WebSocket consumer has to ack after draining")
 	trustedProxy := fs.Bool("trusted-proxy", cfg.TrustedProxy, "trust X-Forwarded-For from a proxy you control")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -88,6 +90,8 @@ func cmdServe(args []string) error {
 	cfg.VisibilityTimeout = *visibility
 	cfg.MaxAttempts = *maxAttempts
 	cfg.MaxAckPending = *maxAckPending
+	cfg.DedupeWindow = *dedupeWindow
+	cfg.DrainTimeout = *drainTimeout
 	cfg.TrustedProxy = *trustedProxy
 	if version != "dev" && cfg.Version == "dev" {
 		cfg.Version = version
@@ -177,12 +181,15 @@ func cmdServe(args []string) error {
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown requested")
-		apiServer.SetDraining()
 	case runErr = <-serveErr:
 		if runErr != nil {
 			logger.Error("http server stopped", "error", runErr)
 		}
 	}
+
+	// Tell live WebSocket consumers to drain. http.Server.Shutdown neither
+	// closes nor waits for hijacked connections, so they are awaited below.
+	apiServer.SetDraining()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
@@ -192,6 +199,12 @@ func cmdServe(args []string) error {
 		if runErr == nil {
 			runErr = err
 		}
+	}
+	// Every drained connection closes by itself once DrainTimeout elapses.
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.DrainTimeout+2*time.Second)
+	defer cancelDrain()
+	if err := apiServer.WaitDrained(drainCtx); err != nil {
+		logger.Warn("websocket drain timed out; unacknowledged messages will be redelivered", "error", err)
 	}
 	return runErr
 }

@@ -42,13 +42,44 @@ test("publish encodes text, binary and headers", async () => {
         { key: "a", value: "hello", headers: { trace: "1" } },
         { value: new Uint8Array([0xff, 0xfe]) },
       ]);
-      assert.deepEqual(results, [{ partition: 1, offset: 7 }]);
+      assert.deepEqual(results, [{ partition: 1, offset: 7, deduped: false }]);
       assert.equal(calls[0].method, "POST");
       assert.equal(calls[0].url, "/v1/topics/orders/messages");
       assert.equal(calls[0].headers.authorization, "Bearer secret");
       assert.deepEqual(calls[0].body, {
         messages: [{ key: "a", value: "hello", headers: [{ key: "trace", value: "1" }] }, { value_base64: "//4=" }],
       });
+    },
+  );
+});
+
+test("publish sends msg_id and reports deduplication", async () => {
+  await withServer(
+    () => ({
+      status: 201,
+      body: {
+        published: [
+          { partition: 0, offset: 9 },
+          { partition: 0, offset: 9, deduped: true },
+        ],
+      },
+    }),
+    async (address, calls) => {
+      const client = new Client({ address });
+      const results = await client.publish("orders", [
+        { value: "one", msgId: "order-1" },
+        { value: "one", msgId: "order-1" },
+      ]);
+      assert.deepEqual(calls[0].body, {
+        messages: [
+          { value: "one", msg_id: "order-1" },
+          { value: "one", msg_id: "order-1" },
+        ],
+      });
+      assert.deepEqual(results, [
+        { partition: 0, offset: 9, deduped: false },
+        { partition: 0, offset: 9, deduped: true },
+      ]);
     },
   );
 });
@@ -110,6 +141,32 @@ test("reset sends an offset and parses the group", async () => {
       const updated = await client.resetGroup({ topic: "orders", group: "billing", offset: "latest" });
       assert.equal(updated?.name, "billing");
       assert.deepEqual(calls[0].body, { offset: "latest" });
+    },
+  );
+});
+
+test("reset sends a timestamp and rejects ambiguous targets", async () => {
+  const group = {
+    name: "billing",
+    topic: "orders",
+    members: [],
+    partitions: [],
+    total_lag: 0,
+    inflight: 0,
+    pending_redeliveries: 0,
+  };
+  await withServer(
+    () => ({ body: group }),
+    async (address, calls) => {
+      const client = new Client({ address });
+      const at = new Date("2026-02-03T04:05:06.000Z");
+      await client.resetGroup({ topic: "orders", group: "billing", timestamp: at, partition: 2 });
+      assert.deepEqual(calls[0].body, { timestamp: "2026-02-03T04:05:06.000Z", partition: 2 });
+      await assert.rejects(
+        client.resetGroup({ topic: "orders", group: "billing", offset: "latest", timestamp: at }),
+        /exactly one/,
+      );
+      await assert.rejects(client.resetGroup({ topic: "orders", group: "billing" }), /exactly one/);
     },
   );
 });

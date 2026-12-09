@@ -33,6 +33,7 @@ type Broker struct {
 	cfg     config.Config
 	logger  *slog.Logger
 	metrics *Metrics
+	dedupe  *dedupeCache
 
 	mu     sync.RWMutex
 	topics map[string]*topic
@@ -61,6 +62,7 @@ func New(cfg config.Config, logger *slog.Logger) (*Broker, error) {
 		cfg:     cfg,
 		logger:  logger,
 		metrics: &Metrics{},
+		dedupe:  newDedupeCache(cfg.DedupeWindow),
 		topics:  map[string]*topic{},
 		groups:  map[string]*consumerGroup{},
 		start:   time.Now(),
@@ -285,6 +287,10 @@ func (b *Broker) DeleteTopic(name string) error {
 	if dlq != nil {
 		_ = dlq.delete()
 	}
+	b.dedupe.clearTopic(name)
+	if dlq != nil {
+		b.dedupe.clearTopic(dlq.meta.Name)
+	}
 	return nil
 }
 
@@ -335,6 +341,9 @@ func (b *Broker) ListTopics() []TopicStats {
 }
 
 // Publish appends messages to a topic, creating it when auto creation is on.
+// Messages that carry a msg_id already stored inside the dedupe window are not
+// appended again; their original partition and offset are returned with
+// Deduped set.
 func (b *Broker) Publish(topicName string, msgs []PublishMessage) ([]PublishResult, error) {
 	if len(msgs) == 0 {
 		return nil, fmt.Errorf("%w: no messages", ErrInvalid)
@@ -345,16 +354,103 @@ func (b *Broker) Publish(topicName string, msgs []PublishMessage) ([]PublishResu
 	if err := ValidateTopicName(topicName); err != nil {
 		return nil, err
 	}
+	for i := range msgs {
+		if err := ValidateMsgID(msgs[i].MsgID); err != nil {
+			return nil, err
+		}
+	}
 	t, err := b.topicFor(topicName)
 	if err != nil {
 		return nil, err
 	}
-	results, err := t.Publish(msgs)
-	if err != nil {
-		b.metrics.PublishErrors.Add(1)
-		return results, err
+	if b.dedupe == nil {
+		results, err := t.Publish(msgs)
+		if err != nil {
+			b.metrics.PublishErrors.Add(1)
+			return results, err
+		}
+		b.notifyGroups(topicName)
+		return results, nil
 	}
-	b.notifyGroups(topicName)
+
+	keyFor := func(id string) string { return topicName + "\x00" + id }
+	seen := make(map[string]int, len(msgs))
+	keys := make([]string, 0, len(msgs))
+	for i, m := range msgs {
+		if m.MsgID == "" {
+			continue
+		}
+		if _, ok := seen[m.MsgID]; !ok {
+			seen[m.MsgID] = i
+			keys = append(keys, keyFor(m.MsgID))
+		}
+	}
+	locks := b.dedupe.lockKeys(keys)
+	defer b.dedupe.unlockKeys(locks)
+
+	now := time.Now()
+	results := make([]PublishResult, len(msgs))
+	duplicateOf := make(map[int]int)
+	pending := make([]int, 0, len(msgs))
+	pendingIDs := make(map[int]string)
+	for i, m := range msgs {
+		if m.MsgID == "" {
+			pending = append(pending, i)
+			continue
+		}
+		first := seen[m.MsgID]
+		if first != i {
+			duplicateOf[i] = first
+			continue
+		}
+		if res, ok := b.dedupe.lookup(keyFor(m.MsgID), now); ok {
+			res.Deduped = true
+			results[i] = res
+			continue
+		}
+		pending = append(pending, i)
+		pendingIDs[i] = m.MsgID
+	}
+
+	if len(pending) > 0 {
+		batch := make([]PublishMessage, len(pending))
+		for j, idx := range pending {
+			batch[j] = msgs[idx]
+		}
+		published, err := t.Publish(batch)
+		if err != nil {
+			b.metrics.PublishErrors.Add(1)
+			return results, err
+		}
+		for j, idx := range pending {
+			results[idx] = published[j]
+		}
+		for i, first := range duplicateOf {
+			res := results[first]
+			res.Deduped = true
+			results[i] = res
+		}
+		for idx, id := range pendingIDs {
+			b.dedupe.store(keyFor(id), results[idx], now)
+		}
+		b.notifyGroups(topicName)
+	} else {
+		for i, first := range duplicateOf {
+			res := results[first]
+			res.Deduped = true
+			results[i] = res
+		}
+	}
+
+	var deduped uint64
+	for _, res := range results {
+		if res.Deduped {
+			deduped++
+		}
+	}
+	if deduped > 0 {
+		b.metrics.Deduped.Add(deduped)
+	}
 	return results, nil
 }
 
@@ -423,6 +519,7 @@ func (b *Broker) PurgeTopic(name string) error {
 	if t == nil {
 		return fmt.Errorf("%w: topic %q", ErrNotFound, name)
 	}
+	b.dedupe.clearTopic(name)
 	return t.purge()
 }
 
@@ -533,13 +630,14 @@ func (b *Broker) Extend(groupName, topicName string, partition int, offsets []in
 	return g.Extend(partition, offsets)
 }
 
-// ResetGroup moves committed offsets.
-func (b *Broker) ResetGroup(groupName, topicName string, partition *int, offset string) error {
+// ResetGroup moves committed offsets. Set exactly one of offset or timestamp;
+// timestamp targets the first record at or after that instant.
+func (b *Broker) ResetGroup(groupName, topicName string, partition *int, offset string, timestamp *time.Time) error {
 	g, err := b.group(groupName, topicName)
 	if err != nil {
 		return err
 	}
-	return g.Reset(partition, offset)
+	return g.Reset(partition, offset, timestamp)
 }
 
 // TouchGroup keeps a consumer member alive without consuming.
@@ -684,6 +782,9 @@ func (b *Broker) janitor(ctx context.Context) {
 			b.mu.RUnlock()
 			for _, t := range topics {
 				t.enforceRetention(now)
+			}
+			if b.dedupe != nil {
+				b.dedupe.prune(now)
 			}
 			for _, g := range groups {
 				if g.expire(now) && g.topic.dlq != nil {

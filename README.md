@@ -32,9 +32,12 @@ existente: o protocolo é dele, documentado em [`docs/API.md`](docs/API.md).
 ## O que você ganha
 
 - Tópicos com partições, offsets monotônicos e chave de particionamento.
+- Publicação idempotente opcional por `msg_id`, com janela de deduplicação em
+  memória e métrica de duplicatas suprimidas.
 - Consumer groups com offsets no servidor, long polling, visibility timeout,
-  ack/nack, extensão de prazo (*in-progress*), reentrega com backoff e limite
-  opcional de mensagens em voo por consumidor.
+  ack/nack, extensão de prazo (*in-progress*), reentrega com backoff, limite
+  opcional de mensagens em voo por consumidor e reset por offset, `earliest`,
+  `latest` ou timestamp.
 - Dead letter topic automático por tópico (`<topico>.dlq`), terminal.
 - Retenção por tempo e/ou tamanho, com remoção de segmentos antigos sem parar a escrita.
 - Fsync configurável (`always`, `interval`, `never`) e recuperação de cauda
@@ -49,6 +52,8 @@ existente: o protocolo é dele, documentado em [`docs/API.md`](docs/API.md).
   de latência HTTP) e `/healthz` público, que responde `503` durante o shutdown.
 - SDK Go em `pkg/client`, SDK Node.js em `sdk/nodejs` e CLI `tinytunnel` no
   mesmo binário, com `bench` para medir vazão e latência de publicação.
+- WebSocket com reconexão automática nos dois SDKs e drenagem no shutdown: o
+  servidor avisa `draining`, espera o ack do que já entregou e só então fecha.
 
 ## O que ele não é
 
@@ -317,10 +322,12 @@ fica em `localStorage` na chave `tt.token`.
 Telas:
 
 - **Visão geral**: tópicos, partições, grupos, mensagens, bytes, métricas do broker
-  e a faixa de atividade (taxas, p95 e disco livre) dos últimos 15 minutos.
-- **Tópicos**: criação, detalhe por partição, publicação, leitura por offset,
-  purge, alteração de retenção e exclusão.
-- **Grupos**: membros, atribuição, inflight, lag, reset de offset e exclusão.
+  (incluindo duplicatas suprimidas) e a faixa de atividade (taxas, p95 e disco
+  livre) dos últimos 15 minutos.
+- **Tópicos**: criação, detalhe por partição, publicação com `msg_id` opcional,
+  leitura por offset, purge, alteração de retenção e exclusão.
+- **Grupos**: membros, atribuição, inflight, lag, reset de offset por
+  `earliest`/`latest`/número/timestamp e exclusão.
 - **Chaves**: chaves de ambiente e dinâmicas, criação (token exibido uma única vez)
   e revogação.
 - **Auditoria**: últimas ações administrativas.
@@ -385,11 +392,11 @@ curl -sS -X POST http://127.0.0.1:8080/v1/topics \
   -H 'Content-Type: application/json' \
   -d '{"name":"pedidos","partitions":4}'
 
-# publicar
+# publicar (msg_id torna o reenvio idempotente dentro da janela)
 curl -sS -X POST http://127.0.0.1:8080/v1/topics/pedidos/messages \
   -H 'Authorization: Bearer admin-local' \
   -H 'Content-Type: application/json' \
-  -d '{"messages":[{"key":"pedido-42","value":"{\"id\":42}"}]}'
+  -d '{"messages":[{"msg_id":"pedido-42-criado","key":"pedido-42","value":"{\"id\":42}"}]}'
 
 # consumir com grupo
 curl -sS -X POST http://127.0.0.1:8080/v1/topics/pedidos/consume \
@@ -496,7 +503,28 @@ func main() {
 
 Para consumo contínuo, use o protocolo WebSocket com `client.Subscribe`, que
 devolve uma `*client.Subscription` com `Next`, `Ack`, `Nack`, `NackWithDelay`,
-`Extend` e `Close`.
+`Extend` e `Close`. A assinatura reconecta sozinha por padrão: backoff
+exponencial de 500 ms a 10 s, re-subscribe com o offset que o grupo já commitou e
+evento `draining` quando o servidor vai desligar. Para controlar o comportamento,
+use `SubscribeWithOptions` com `client.DefaultSubscriptionOptions()`:
+
+```go
+sub, err := c.SubscribeWithOptions(ctx, client.ConsumeRequest{
+	Topic: "pedidos", Group: "billing", Consumer: "worker-1",
+}, client.SubscriptionOptions{
+	Reconnect:            true,
+	ReconnectDelay:       500 * time.Millisecond,
+	MaxReconnectDelay:    10 * time.Second,
+	MaxReconnectAttempts: 0, // ilimitado
+	OnEvent: func(ev client.SubscriptionEvent) {
+		log.Printf("subscription %s attempt=%d delay=%s err=%v", ev.Type, ev.Attempt, ev.Delay, ev.Error)
+	},
+})
+```
+
+`Next` devolve `client.ErrSubscriptionClosed` quando a assinatura foi fechada ou
+o orçamento de reconexão acabou. `sub.Draining()` informa se o servidor pediu
+drenagem; `sub.Close()` encerra sem tentar reconectar.
 
 ---
 
@@ -556,6 +584,8 @@ sobrescrevem o ambiente correspondente.
 | `TINYTUNNEL_VISIBILITY_TIMEOUT_MS` | `30000` | Timeout de reentrega. |
 | `TINYTUNNEL_MAX_ATTEMPTS` | `5` | Tentativas antes da DLQ. |
 | `TINYTUNNEL_SESSION_TIMEOUT_MS` | `30000` | Expiração de membro inativo do grupo. |
+| `TINYTUNNEL_DEDUPE_WINDOW_MS` | `120000` (2 min) | Janela de deduplicação por `msg_id`; `0` desliga. |
+| `TINYTUNNEL_DRAIN_TIMEOUT_MS` | `5000` | Espera por ack das mensagens em voo no shutdown. |
 | `TINYTUNNEL_FSYNC` | `interval` | `always`, `interval` ou `never`. |
 | `TINYTUNNEL_SYNC_INTERVAL_MS` | `100` | Intervalo do fsync quando `interval`. |
 | `TINYTUNNEL_AUTO_CREATE_TOPICS` | `true` | Cria tópico no primeiro publish. |
@@ -571,8 +601,8 @@ sobrescrevem o ambiente correspondente.
 Tamanhos aceitam sufixos binários (`64MiB`) e decimais (`512MB`). O `serve` aceita
 flags equivalentes para os campos mais usados: `--addr`, `--data-dir`,
 `--api-key`, `--fsync`, `--default-partitions`, `--default-retention`,
-`--visibility-timeout`, `--max-attempts`, `--tls-cert`, `--tls-key`,
-`--trusted-proxy`, entre outras.
+`--visibility-timeout`, `--max-attempts`, `--dedupe-window`, `--drain-timeout`,
+`--tls-cert`, `--tls-key`, `--trusted-proxy`, entre outras.
 
 ---
 
@@ -607,7 +637,8 @@ Para reportar vulnerabilidades, siga [`SECURITY.md`](SECURITY.md).
 
 - `tinytunnel_published_total`, `tinytunnel_published_bytes_total`
 - `tinytunnel_consumed_total`, `tinytunnel_acked_total`
-- `tinytunnel_redelivered_total`, `tinytunnel_dlq_total`, `tinytunnel_dropped_total`
+- `tinytunnel_redelivered_total`, `tinytunnel_deduped_total`,
+  `tinytunnel_dlq_total`, `tinytunnel_dropped_total`
 - `tinytunnel_publish_errors_total`, `tinytunnel_consume_errors_total`
 - `tinytunnel_http_requests_total`
 - `tinytunnel_http_request_duration_seconds` (histograma com buckets fixos)
@@ -687,9 +718,9 @@ Para replicação, sharding entre nós ou failover automático, este não é o p
 Limitações atuais, assumidas de propósito:
 
 - **Single-node**, sem replicação, quorum ou failover.
-- **Sem transações** e sem exactly-once.
-- **Sem deduplicação por `msg_id`**: a entrega é at-least-once e o consumidor
-  deve ser idempotente.
+- **Sem transações** e sem exactly-once: a entrega é at-least-once e o consumidor
+  deve ser idempotente. O publish aceita `msg_id` opcional com deduplicação em
+  memória por janela curta; não é exactly-once e a janela reinicia no restart.
 - **Sem compactação de log** por chave (retenção apenas por tempo/tamanho).
 - **Sem quotas** por cliente ou tópico.
 - **Sem autenticação mútua TLS** nem integração com OIDC.
@@ -699,12 +730,8 @@ Limitações atuais, assumidas de propósito:
 
 Roadmap em discussão (nada aqui é promessa):
 
-- reconexão automática no SDK Go, com retomada implícita pelo offset commitado
-  (já entregue no SDK Node.js);
-- deduplicação opcional por `msg_id` com janela configurável;
-- `reset` por timestamp (`by_start_time`);
-- drain de WebSocket no shutdown (evento `draining` e espera curta pelo ack);
-- mais testes de caos em recuperação de segmento.
+- mais testes de caos em recuperação de segmento;
+- replicação e failover continuam fora de escopo do single-node.
 
 O estudo comparativo com o NATS, com o que foi adotado e o que ficou de fora,
 está em [`docs/REFERENCES.md`](docs/REFERENCES.md); as decisões que mudaram

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/olhy-services/olhy-tiny-tunnel/internal/broker"
 	"github.com/olhy-services/olhy-tiny-tunnel/internal/logstore"
 )
 
@@ -98,12 +99,15 @@ type apiHeader struct {
 	Value string `json:"value"`
 }
 
+// headersToAPI exposes the application headers. The reserved msg id header is
+// reported as msg_id instead, so a client never sees it as a header it could
+// echo back on publish.
 func headersToAPI(hs []logstore.Header) []apiHeader {
-	if len(hs) == 0 {
-		return []apiHeader{}
-	}
 	out := make([]apiHeader, 0, len(hs))
 	for _, h := range hs {
+		if h.Key == broker.MsgIDHeader {
+			continue
+		}
 		out = append(out, apiHeader{Key: h.Key, Value: h.Value})
 	}
 	return out
@@ -120,6 +124,9 @@ func apiHeadersToStore(hs []apiHeader) ([]logstore.Header, error) {
 		}
 		if len(h.Key) > 256 || len(h.Value) > 4096 {
 			return nil, fmt.Errorf("header %q is too large", h.Key)
+		}
+		if h.Key == broker.MsgIDHeader {
+			return nil, fmt.Errorf("header %s is reserved; send msg_id instead", broker.MsgIDHeader)
 		}
 		out = append(out, logstore.Header{Key: h.Key, Value: h.Value})
 	}

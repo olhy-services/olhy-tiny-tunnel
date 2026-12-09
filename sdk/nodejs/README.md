@@ -34,6 +34,7 @@ const client = new Client({
 });
 
 await client.publish("pedidos", {
+  msgId: "pedido-42-criado",
   key: "pedido-42",
   value: JSON.stringify({ id: 42 }),
   headers: { source: "erp" },
@@ -58,6 +59,11 @@ await client.ack(
 `message.value` é `Uint8Array | null`. Use `new TextDecoder().decode(value)` para
 texto. Payloads binários são enviados como `value_base64` automaticamente; o
 mesmo vale para `key`.
+
+`msgId` é opcional e ativa a deduplicação de publish: reenviar o mesmo id no
+mesmo tópico dentro da janela do broker devolve o resultado original com
+`deduped: true` e não grava outra mensagem. A janela é em memória
+(`TINYTUNNEL_DEDUPE_WINDOW_MS`, padrão 2 min) e reinicia no restart.
 
 ## Assinatura contínua
 
@@ -89,6 +95,10 @@ for await (const message of subscription.messages()) {
 - A reconexão tenta de novo com backoff exponencial (500 ms até 10 s por padrão).
   Ajuste com `reconnect`, `reconnectDelayMs`, `maxReconnectDelayMs` e
   `maxReconnectAttempts`. Para desligar, passe `reconnect: false`.
+- Quando o broker vai desligar, ele envia `{ type: "draining", drainTimeoutMs }`
+  e espera o ack do que já entregou. Confirme as mensagens em voo normalmente
+  dentro desse prazo; depois do fechamento a assinatura reconecta (ou encerra, se
+  `reconnect: false`).
 
 ## Erros
 
@@ -133,8 +143,9 @@ O cliente espelha o contrato HTTP. Caminhos e formatos estão em
 | `audit(limit?)` | `GET /v1/audit` |
 | `subscribe(request)` | `GET /v1/ws` (WebSocket) |
 
-`resetGroup` aceita `offset: "earliest" | "latest" | number`. Reset por
-timestamp ainda não existe no broker.
+`resetGroup` aceita `offset: "earliest" | "latest" | number` ou `timestamp: Date`,
+nunca os dois. Com `timestamp`, o grupo assume o primeiro offset gravado a partir
+daquele instante.
 
 ## Desenvolvimento
 

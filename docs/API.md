@@ -39,6 +39,7 @@ Todo erro retorna o mesmo formato:
 | 429 | `rate_limited` | Muitas falhas de autenticação do mesmo IP. |
 | 500 | `internal_error` | Falha inesperada (detalhe fica no log). |
 | 503 | `shutting_down` | Broker em encerramento. |
+| 503 | `draining` | Nova conexão `/v1/ws` durante a drenagem do shutdown. |
 
 O decoder rejeita campos desconhecidos (`DisallowUnknownFields`). Um typo em
 `max_messsages` falha em vez de ser ignorado.
@@ -105,6 +106,7 @@ Informações completas do processo, limites efetivos e métricas.
     "consumed_total": 100,
     "acked_total": 100,
     "redelivered_total": 0,
+    "deduped_total": 3,
     "dropped_total": 0,
     "dlq_total": 0,
     "publish_errors_total": 0,
@@ -121,6 +123,8 @@ Informações completas do processo, limites efetivos e métricas.
     "visibility_timeout_ms": 30000,
     "max_attempts": 5,
     "session_timeout_ms": 30000,
+    "dedupe_window_ms": 120000,
+    "drain_timeout_ms": 5000,
     "default_partitions": 4,
     "default_retention_ms": 604800000,
     "auto_create_topics": true,
@@ -167,6 +171,7 @@ A amostragem acontece **na leitura**: a rota registra uma amostra se pelo menos
     "consumed_total": 100,
     "acked_total": 100,
     "redelivered_total": 0,
+    "deduped_total": 3,
     "dropped_total": 0,
     "dlq_total": 0,
     "publish_errors_total": 0,
@@ -303,6 +308,7 @@ continuam avançando. Resposta `200` com `TopicStats` atualizado.
 {
   "messages": [
     {
+      "msg_id": "pedido-42-criado",
       "key": "pedido-42",
       "value": "{\"id\":42,\"status\":\"criado\"}",
       "headers": [{ "key": "source", "value": "erp" }],
@@ -316,14 +322,23 @@ continuam avançando. Resposta `200` com `TopicStats` atualizado.
 - `messages`: 1 a `max_batch` (padrão 1000).
 - `partition`: opcional; se omitido, usa hash da chave ou round-robin.
 - `timestamp`: opcional; o broker preenche com o horário atual (UTC) se ausente.
+- `msg_id`: opcional; identificador de idempotência com até 256 bytes UTF-8, sem
+  caracteres de controle. O broker grava o id no header reservado `x-msg-id`;
+  enviar esse header em `headers` é rejeitado com `400`. Repetir o mesmo
+  `msg_id` no mesmo tópico dentro da janela de deduplicação
+  (`dedupe_window_ms`, padrão 2 min) não grava uma segunda mensagem.
 - Se o tópico não existir e `auto_create_topics=true`, ele é criado com os
   defaults.
 
 Resposta `201`:
 
 ```json
-{ "published": [{ "partition": 2, "offset": 17 }] }
+{ "published": [{ "partition": 2, "offset": 17, "deduped": false }] }
 ```
+
+`deduped: true` significa que o `msg_id` já existia na janela: `partition` e
+`offset` apontam para a mensagem original e nada novo foi gravado. A janela é
+em memória e recomeça vazia depois de um restart.
 
 Os offsets são atribuídos na ordem do lote dentro de cada partição.
 
@@ -465,7 +480,16 @@ offset comprometido inalterado.
 ```
 
 - `offset`: `earliest`, `latest` ou número não negativo.
+- `timestamp`: RFC3339; o grupo assume o primeiro offset gravado a partir desse
+  horário. Se nenhuma mensagem existir a partir dele, o commit vai para o
+  próximo offset do log (o fim).
 - `partition`: opcional; ausente reseta todas.
+- Envie **exatamente um** de `offset` ou `timestamp`. Os dois juntos, ou nenhum,
+  retornam `400`.
+
+```json
+{ "partition": 1, "timestamp": "2026-12-05T22:00:00Z" }
+```
 
 Retorna `GroupStats` atualizado (ou `{"status":"reset"}` se o grupo sumir durante
 a operação).
@@ -623,6 +647,7 @@ A query string é omitida dos logs de acesso.
 | `ack` / `nack` / `extend` | servidor | `topic`, `partition`, `committed_offset` |
 | `ping` | cliente | — |
 | `pong` | servidor | — |
+| `draining` | servidor | `drain_timeout_ms` |
 | `error` | servidor | `code`, `message` |
 
 O servidor envia `ping` de controle a cada 30 s. O cliente deve responder com
@@ -644,7 +669,7 @@ O servidor envia `ping` de controle a cada 30 s. O cliente deve responder com
   "partitions": [0, 2],
   "lag": 3,
   "messages": [
-    { "topic": "pedidos", "partition": 0, "offset": 17, "timestamp": "2026-12-05T22:00:00Z", "key": "pedido-42", "value": "{\"id\":42}", "headers": [], "attempts": 1 }
+    { "topic": "pedidos", "partition": 0, "offset": 17, "msg_id": "pedido-42-criado", "timestamp": "2026-12-05T22:00:00Z", "key": "pedido-42", "value": "{\"id\":42}", "headers": [], "attempts": 1 }
   ]
 }
 
@@ -659,6 +684,21 @@ Após cada lote entregue, a sessão pausa até receber `ack`/`nack`/`extend` ou 
 o visibility timeout. `extend` renova o prazo sem confirmar; `nack` aceita
 `delay_ms` para adiar a reentrega. O WebSocket usa a atribuição de grupo (não
 aceita `partition` fixa no `subscribe`).
+
+### Drenagem no shutdown
+
+Quando o processo recebe `SIGTERM`/`SIGINT`, o servidor entra em drenagem antes de
+fechar o listener:
+
+1. novas conexões `/v1/ws` recebem `503` com código `draining`;
+2. cada sessão ativa recebe `{"type":"draining","drain_timeout_ms":5000}`;
+3. a sessão para de buscar lotes novos, mas continua aceitando `ack`, `nack` e
+   `extend` das mensagens já entregues;
+4. a conexão é fechada quando não há mais ack pendente ou quando
+   `drain_timeout_ms` (`TINYTUNNEL_DRAIN_TIMEOUT_MS`, padrão 5 s) expira.
+
+`GET /healthz` responde `503` durante a drenagem. O processo só termina depois de
+`WaitDrained`, então um ack enviado dentro da janela ainda é gravado.
 
 O SDK Node.js ([`sdk/nodejs`](../sdk/nodejs)) expõe o mesmo contrato com
 reconexão automática:
@@ -713,6 +753,13 @@ dificultar força bruta, não para limitar tráfego legítimo.
 
 ## Idempotência
 
-O broker não oferece chave de idempotência. Reenviar o mesmo publish grava uma
-nova mensagem com um novo offset. Idempotência é responsabilidade do consumidor
-(deduplicar por chave de negócio ou por `(tópico, partição, offset)`).
+A idempotência de publicação é opcional e explícita: envie `msg_id` no publish.
+Dentro da janela de deduplicação (`TINYTUNNEL_DEDUPE_WINDOW_MS`, padrão 2 min),
+repetir `(tópico, msg_id)` devolve o `partition`/`offset` originais com
+`deduped: true` e não grava uma segunda mensagem. Concorrência pelo mesmo id é
+serializada, então o lote inteiro nunca grava o id duas vezes.
+
+A janela é em memória e reinicia no restart: duplicatas publicadas antes do
+restart são aceitas de novo. Sem `msg_id`, todo publish grava uma nova mensagem,
+mesmo com chave e valor idênticos; deduplicar por chave de negócio continua sendo
+responsabilidade do consumidor.

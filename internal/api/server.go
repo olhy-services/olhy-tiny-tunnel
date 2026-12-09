@@ -2,10 +2,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,16 +23,19 @@ import (
 
 // Server wires the HTTP surface to the broker.
 type Server struct {
-	cfg      config.Config
-	broker   *broker.Broker
-	keys     *auth.Manager
-	audit    *audit.Log
-	logger   *slog.Logger
-	failures *failureLimiter
-	upgrader websocket.Upgrader
-	sampler  *telemetry.Sampler
-	start    time.Time
-	draining atomic.Bool
+	cfg       config.Config
+	broker    *broker.Broker
+	keys      *auth.Manager
+	audit     *audit.Log
+	logger    *slog.Logger
+	failures  *failureLimiter
+	upgrader  websocket.Upgrader
+	sampler   *telemetry.Sampler
+	start     time.Time
+	draining  atomic.Bool
+	drainCh   chan struct{}
+	drainOnce sync.Once
+	wsWG      sync.WaitGroup
 }
 
 // New builds the HTTP server.
@@ -71,6 +76,7 @@ func New(cfg config.Config, b *broker.Broker, keys *auth.Manager, auditLog *audi
 		failures: newFailureLimiter(20, time.Minute),
 		upgrader: upgrader,
 		start:    time.Now(),
+		drainCh:  make(chan struct{}),
 	}
 	srv.sampler = telemetry.New(telemetry.Options{
 		Dir: cfg.DataDir,
@@ -174,9 +180,28 @@ type healthResponse struct {
 	UptimeSeconds int64  `json:"uptime_seconds"`
 }
 
-// SetDraining flips health checks to 503 so a load balancer stops sending new
-// work before the listener closes.
-func (s *Server) SetDraining() { s.draining.Store(true) }
+// SetDraining flips health checks to 503 and tells live WebSocket consumers to
+// drain so a load balancer stops sending new work before the listener closes.
+func (s *Server) SetDraining() {
+	s.draining.Store(true)
+	s.drainOnce.Do(func() { close(s.drainCh) })
+}
+
+// WaitDrained blocks until every WebSocket handler returned or ctx ends. The
+// HTTP server does not track hijacked connections, so shutdown waits here.
+func (s *Server) WaitDrained(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		s.wsWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	code := http.StatusOK
@@ -221,6 +246,8 @@ type serverLimits struct {
 	VisibilityTimeoutMs int64  `json:"visibility_timeout_ms"`
 	MaxAttempts         int    `json:"max_attempts"`
 	SessionTimeoutMs    int64  `json:"session_timeout_ms"`
+	DedupeWindowMs      int64  `json:"dedupe_window_ms"`
+	DrainTimeoutMs      int64  `json:"drain_timeout_ms"`
 	DefaultPartitions   int    `json:"default_partitions"`
 	DefaultRetentionMs  int64  `json:"default_retention_ms"`
 	AutoCreateTopics    bool   `json:"auto_create_topics"`
@@ -248,6 +275,8 @@ func (s *Server) serverInfo(w http.ResponseWriter, r *http.Request) {
 			VisibilityTimeoutMs: s.cfg.VisibilityTimeout.Milliseconds(),
 			MaxAttempts:         s.cfg.MaxAttempts,
 			SessionTimeoutMs:    s.cfg.SessionTimeout.Milliseconds(),
+			DedupeWindowMs:      s.cfg.DedupeWindow.Milliseconds(),
+			DrainTimeoutMs:      s.cfg.DrainTimeout.Milliseconds(),
 			DefaultPartitions:   s.cfg.DefaultPartitions,
 			DefaultRetentionMs:  s.cfg.DefaultRetentionMs,
 			AutoCreateTopics:    s.cfg.AutoCreateTopics,
@@ -267,6 +296,7 @@ func (s *Server) prometheus(w http.ResponseWriter, r *http.Request) {
 	}
 	add("tinytunnel_published_total", "Messages accepted by the broker.", "counter", m.Published)
 	add("tinytunnel_published_bytes_total", "Bytes accepted by the broker.", "counter", m.PublishedBytes)
+	add("tinytunnel_deduped_total", "Messages suppressed by msg_id deduplication.", "counter", m.Deduped)
 	add("tinytunnel_consumed_total", "Messages delivered to consumers.", "counter", m.Consumed)
 	add("tinytunnel_acked_total", "Messages acknowledged by consumers.", "counter", m.Acked)
 	add("tinytunnel_redelivered_total", "Messages redelivered after a timeout or nack.", "counter", m.Redelivered)

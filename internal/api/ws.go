@@ -44,6 +44,13 @@ type wsEvent struct {
 	Lag             int64        `json:"lag,omitempty"`
 	AckPartition    int          `json:"partition,omitempty"`
 	CommittedOffset int64        `json:"committed_offset,omitempty"`
+	DrainTimeoutMs  int64        `json:"drain_timeout_ms,omitempty"`
+}
+
+// wsOffset identifies one delivered message inside a WebSocket session.
+type wsOffset struct {
+	partition int
+	offset    int64
 }
 
 type wsResult struct {
@@ -61,6 +68,9 @@ type wsSession struct {
 // Authorization header on a WebSocket, so this endpoint also accepts the key as
 // a query parameter. Access logs deliberately omit query strings.
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
+	s.wsWG.Add(1)
+	defer s.wsWG.Done()
+
 	role := config.RoleAdmin
 	actor := "anonymous"
 	if s.keys.Enabled() {
@@ -78,6 +88,10 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	}
 	if role.Level() < config.RoleRead.Level() {
 		writeError(w, http.StatusForbidden, "forbidden", "read role required")
+		return
+	}
+	if s.draining.Load() {
+		writeError(w, http.StatusServiceUnavailable, "draining", "broker is shutting down")
 		return
 	}
 
@@ -138,15 +152,41 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 
 	var session *wsSession
 	results := make(chan wsResult, 1)
-	stopSession := func() {
+	pending := make(map[wsOffset]struct{})
+	stopFetch := func() {
 		if session == nil {
 			return
 		}
 		session.cancel()
 		<-session.done
+	}
+	stopSession := func() {
+		if session == nil {
+			return
+		}
+		stopFetch()
 		session = nil
 	}
+	clearPending := func() { pending = make(map[wsOffset]struct{}) }
 	defer stopSession()
+
+	draining := false
+	var drainTimer *time.Timer
+	var drainC <-chan time.Time
+	// drainCh is closed (not sent to), so the signal is detached after the
+	// first reception; otherwise the select would spin on a closed channel.
+	drainSignal := s.drainCh
+	defer func() {
+		if drainTimer != nil {
+			drainTimer.Stop()
+		}
+	}()
+	// closeGoingAway ends a drained connection with a close handshake so
+	// clients can tell a planned shutdown from a network failure.
+	closeGoingAway := func() {
+		msg := websocket.FormatCloseMessage(websocket.CloseGoingAway, "draining")
+		_ = conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(wsWriteTimeout))
+	}
 
 	ping := time.NewTicker(wsPingInterval)
 	defer ping.Stop()
@@ -154,6 +194,24 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-drainSignal:
+			drainSignal = nil
+			// Stop fetching new batches but keep the connection open so the
+			// client can acknowledge what it already received.
+			draining = true
+			stopFetch()
+			if !write(wsEvent{Type: "draining", DrainTimeoutMs: s.cfg.DrainTimeout.Milliseconds()}) {
+				return
+			}
+			if len(pending) == 0 || s.cfg.DrainTimeout <= 0 {
+				closeGoingAway()
+				return
+			}
+			drainTimer = time.NewTimer(s.cfg.DrainTimeout)
+			drainC = drainTimer.C
+		case <-drainC:
+			closeGoingAway()
 			return
 		case err := <-readErr:
 			if !isNormalClose(err) {
@@ -168,9 +226,16 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
+			if draining && cmd.Type == "subscribe" {
+				if !write(wsEvent{Type: "error", Code: "draining", Message: "broker is shutting down"}) {
+					return
+				}
+				continue
+			}
 			switch cmd.Type {
 			case "subscribe":
 				stopSession()
+				clearPending()
 				req, code, msg := s.wsSubscribeRequest(cmd)
 				if code != "" {
 					if !write(wsEvent{Type: "error", Code: code, Message: msg}) {
@@ -184,7 +249,11 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 				}
 			case "unsubscribe":
 				stopSession()
+				clearPending()
 				if !write(wsEvent{Type: "unsubscribed"}) {
+					return
+				}
+				if draining {
 					return
 				}
 			case "ack", "nack", "extend":
@@ -222,11 +291,20 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 					}
 					continue
 				}
+				if cmd.Type != "extend" {
+					for _, off := range cmd.Offsets {
+						delete(pending, wsOffset{partition: cmd.Partition, offset: off})
+					}
+				}
 				select {
 				case session.resume <- struct{}{}:
 				default:
 				}
 				if !write(wsEvent{Type: cmd.Type, Topic: cmd.Topic, AckPartition: cmd.Partition, CommittedOffset: commit}) {
+					return
+				}
+				if draining && len(pending) == 0 {
+					closeGoingAway()
 					return
 				}
 			case "ping":
@@ -239,6 +317,9 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		case res := <-results:
+			if draining {
+				continue
+			}
 			if res.err != nil {
 				if errors.Is(res.err, context.Canceled) {
 					continue
@@ -259,6 +340,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 				Messages:   make([]apiMessage, 0, len(res.res.Messages)),
 			}
 			for _, m := range res.res.Messages {
+				pending[wsOffset{partition: m.Partition, offset: m.Offset}] = struct{}{}
 				ev.Messages = append(ev.Messages, messageToAPI(m))
 			}
 			if !write(ev) {

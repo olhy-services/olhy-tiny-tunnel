@@ -345,12 +345,24 @@ export class Client {
    * Returns the updated group, or null when the broker could not read it back.
    */
   async resetGroup(options: ResetGroupOptions): Promise<Group | null> {
-    if (options.offset === undefined || options.offset === "") {
-      throw new TinyTunnelError("reset needs an offset", { code: "invalid_request" });
+    const hasOffset = options.offset !== undefined && options.offset !== "";
+    const hasTimestamp = options.timestamp !== undefined;
+    if (hasOffset === hasTimestamp) {
+      throw new TinyTunnelError("reset needs exactly one of offset or timestamp", {
+        code: "invalid_request",
+      });
     }
-    const body: { partition?: number; offset: string } = {
-      offset: String(options.offset),
-    };
+    const body: { partition?: number; offset?: string; timestamp?: string } = {};
+    if (hasOffset) {
+      body.offset = String(options.offset);
+    }
+    if (hasTimestamp) {
+      const timestamp = options.timestamp;
+      if (timestamp === undefined || Number.isNaN(timestamp.getTime())) {
+        throw new TinyTunnelError("timestamp must be a valid Date", { code: "invalid_request" });
+      }
+      body.timestamp = timestamp.toISOString();
+    }
     if (options.partition !== undefined) {
       body.partition = options.partition;
     }

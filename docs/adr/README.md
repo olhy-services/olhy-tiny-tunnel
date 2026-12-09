@@ -32,6 +32,9 @@ próxima pessoa vai relitigar.
 | [0007](0007-telemetria-amostrada-na-leitura.md) | Telemetria amostrada na leitura, sem goroutine | aceito |
 | [0008](0008-controles-de-entrega-do-consumidor.md) | Extend, nack com atraso e limite em voo por consumidor | aceito |
 | [0009](0009-um-modelo-topico-particao-grupo.md) | Um único modelo: tópico com partições e grupos, sem subjects/exchanges | aceito |
+| [0010](0010-dedupe-por-msg-id-em-memoria.md) | Dedupe de publish por `msg_id` em memória, com janela configurável | aceito |
+| [0011](0011-reset-por-timestamp.md) | Reset de grupo por timestamp, com exatamente um alvo | aceito |
+| [0012](0012-drain-de-websocket-e-reconexao.md) | Drain de WebSocket no shutdown e reconexão automática no SDK Go | aceito |
 
 ## Como propor
 

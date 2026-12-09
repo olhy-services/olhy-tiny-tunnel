@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -24,6 +25,7 @@ type testEnv struct {
 	server *httptest.Server
 	broker *broker.Broker
 	api    *api.Server
+	cfg    config.Config
 }
 
 func newEnv(t *testing.T, keys []config.EnvKey) *testEnv {
@@ -57,7 +59,7 @@ func newEnv(t *testing.T, keys []config.EnvKey) *testEnv {
 		_ = auditLog.Close()
 		_ = b.Close()
 	})
-	return &testEnv{server: srv, broker: b, api: server}
+	return &testEnv{server: srv, broker: b, api: server, cfg: cfg}
 }
 
 type apiError struct {
@@ -109,6 +111,7 @@ type wireMessage struct {
 	Partition int       `json:"partition"`
 	Offset    int64     `json:"offset"`
 	Timestamp time.Time `json:"timestamp"`
+	MsgID     string    `json:"msg_id"`
 	Key       string    `json:"key"`
 	Value     string    `json:"value"`
 	Headers   []struct {
@@ -676,5 +679,202 @@ func TestTelemetryEndpoint(t *testing.T) {
 	}
 	if len(out.Samples) != 1 {
 		t.Fatalf("samples after immediate read = %d, want 1", len(out.Samples))
+	}
+}
+
+func TestPublishMsgIDDeduplicates(t *testing.T) {
+	e := newEnv(t, nil)
+	var first struct {
+		Published []struct {
+			Partition int   `json:"partition"`
+			Offset    int64 `json:"offset"`
+			Deduped   bool  `json:"deduped"`
+		} `json:"published"`
+	}
+	status := e.do(t, http.MethodPost, "/v1/topics/orders/messages", "", map[string]any{
+		"messages": []map[string]any{{"value": "one", "msg_id": "order-1"}},
+	}, &first)
+	if status != http.StatusCreated || len(first.Published) != 1 || first.Published[0].Deduped {
+		t.Fatalf("first publish status=%d body=%+v", status, first)
+	}
+	var second struct {
+		Published []struct {
+			Partition int   `json:"partition"`
+			Offset    int64 `json:"offset"`
+			Deduped   bool  `json:"deduped"`
+		} `json:"published"`
+	}
+	status = e.do(t, http.MethodPost, "/v1/topics/orders/messages", "", map[string]any{
+		"messages": []map[string]any{{"value": "one", "msg_id": "order-1"}},
+	}, &second)
+	if status != http.StatusCreated || len(second.Published) != 1 || !second.Published[0].Deduped {
+		t.Fatalf("second publish status=%d body=%+v", status, second)
+	}
+	if second.Published[0].Offset != first.Published[0].Offset {
+		t.Fatalf("deduped offset = %d, want %d", second.Published[0].Offset, first.Published[0].Offset)
+	}
+
+	var consumed consumeResponse
+	e.do(t, http.MethodPost, "/v1/topics/orders/consume", "", map[string]any{
+		"group": "g", "consumer": "c", "max_messages": 10, "max_wait_ms": 0,
+	}, &consumed)
+	if len(consumed.Messages) != 1 || consumed.Messages[0].MsgID != "order-1" {
+		t.Fatalf("consumed = %+v", consumed.Messages)
+	}
+	// The id is exposed as msg_id only; the reserved header never appears as
+	// an application header a client could echo back.
+	if len(consumed.Messages[0].Headers) != 0 {
+		t.Fatalf("consumed headers = %+v", consumed.Messages[0].Headers)
+	}
+
+	var apiErr apiError
+	status = e.do(t, http.MethodPost, "/v1/topics/orders/messages", "", map[string]any{
+		"messages": []map[string]any{{
+			"value":   "forged",
+			"headers": []map[string]string{{"key": "x-msg-id", "value": "forged"}},
+		}},
+	}, &apiErr)
+	if status != http.StatusBadRequest || apiErr.Error.Code != "invalid_request" {
+		t.Fatalf("reserved header status=%d body=%+v", status, apiErr)
+	}
+
+	var metrics struct {
+		Metrics struct {
+			Deduped uint64 `json:"deduped_total"`
+		} `json:"metrics"`
+	}
+	e.do(t, http.MethodGet, "/v1/stats", "", nil, &metrics)
+	if metrics.Metrics.Deduped != 1 {
+		t.Fatalf("deduped_total = %d", metrics.Metrics.Deduped)
+	}
+}
+
+func TestResetGroupByTimestamp(t *testing.T) {
+	e := newEnv(t, nil)
+	base := time.Now().UTC().Truncate(time.Millisecond)
+	msgs := make([]map[string]any, 3)
+	for i := range msgs {
+		msgs[i] = map[string]any{
+			"value":     "v",
+			"partition": 0,
+			"timestamp": base.Add(time.Duration(i) * time.Second),
+		}
+	}
+	status := e.do(t, http.MethodPost, "/v1/topics/timeline/messages", "", map[string]any{"messages": msgs}, nil)
+	if status != http.StatusCreated {
+		t.Fatalf("publish status = %d", status)
+	}
+	e.do(t, http.MethodPost, "/v1/topics/timeline/consume", "", map[string]any{
+		"group": "g", "consumer": "c", "max_messages": 10, "max_wait_ms": 0,
+	}, nil)
+
+	var group struct {
+		Partitions []struct {
+			Partition int   `json:"partition"`
+			Committed int64 `json:"committed_offset"`
+		} `json:"partitions"`
+	}
+	status = e.do(t, http.MethodPost, "/v1/topics/timeline/groups/g/reset", "", map[string]any{
+		"partition": 0,
+		"timestamp": base.Add(1500 * time.Millisecond),
+	}, &group)
+	if status != http.StatusOK || len(group.Partitions) == 0 || group.Partitions[0].Committed != 2 {
+		t.Fatalf("reset status=%d body=%+v", status, group)
+	}
+
+	if status := e.do(t, http.MethodPost, "/v1/topics/timeline/groups/g/reset", "", map[string]any{
+		"partition": 0,
+	}, nil); status != http.StatusBadRequest {
+		t.Fatalf("empty reset status = %d", status)
+	}
+	if status := e.do(t, http.MethodPost, "/v1/topics/timeline/groups/g/reset", "", map[string]any{
+		"partition": 0, "offset": "latest", "timestamp": base,
+	}, nil); status != http.StatusBadRequest {
+		t.Fatalf("ambiguous reset status = %d", status)
+	}
+}
+
+func TestWebSocketDrain(t *testing.T) {
+	e := newEnv(t, nil)
+	wsURL := "ws" + strings.TrimPrefix(e.server.URL, "http") + "/v1/ws"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	var event map[string]any
+	if err := conn.ReadJSON(&event); err != nil || event["type"] != "ready" {
+		t.Fatalf("ready event=%v err=%v", event, err)
+	}
+	if err := conn.WriteJSON(map[string]any{
+		"type": "subscribe", "topic": "stream", "group": "g", "consumer": "ws1",
+		"max_messages": 10, "wait_ms": 2000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.ReadJSON(&event); err != nil || event["type"] != "subscribed" {
+		t.Fatalf("subscribed event=%v err=%v", event, err)
+	}
+
+	publish(t, e, "stream", "needs-ack")
+	var messages []wireMessage
+	for {
+		var raw struct {
+			Type     string        `json:"type"`
+			Messages []wireMessage `json:"messages"`
+		}
+		if err := conn.ReadJSON(&raw); err != nil {
+			t.Fatalf("read messages: %v", err)
+		}
+		if raw.Type == "messages" {
+			messages = raw.Messages
+			break
+		}
+	}
+	if len(messages) != 1 {
+		t.Fatalf("messages = %+v", messages)
+	}
+
+	e.api.SetDraining()
+	var drain struct {
+		Type           string `json:"type"`
+		DrainTimeoutMs int64  `json:"drain_timeout_ms"`
+	}
+	if err := conn.ReadJSON(&drain); err != nil {
+		t.Fatalf("read draining: %v", err)
+	}
+	if drain.Type != "draining" || drain.DrainTimeoutMs != e.cfg.DrainTimeout.Milliseconds() {
+		t.Fatalf("draining event = %+v", drain)
+	}
+	if err := conn.WriteJSON(map[string]any{
+		"type": "ack", "topic": "stream", "group": "g",
+		"partition": messages[0].Partition, "offsets": []int64{messages[0].Offset},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var raw struct {
+			Type string `json:"type"`
+			Code string `json:"code"`
+		}
+		if err := conn.ReadJSON(&raw); err != nil {
+			t.Fatalf("read ack after drain: %v", err)
+		}
+		if raw.Type == "ack" {
+			break
+		}
+		if raw.Type == "error" {
+			t.Fatalf("ack error: %s", raw.Code)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := e.api.WaitDrained(ctx); err != nil {
+		t.Fatalf("wait drained: %v", err)
+	}
+	if _, _, err := websocket.DefaultDialer.Dial(wsURL, nil); err == nil {
+		t.Fatal("dial after draining should fail")
 	}
 }

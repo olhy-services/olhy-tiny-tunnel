@@ -235,3 +235,41 @@ func TestFilesCreated(t *testing.T) {
 		}
 	}
 }
+
+func TestOffsetForTimestamp(t *testing.T) {
+	l, err := Open(t.TempDir(), testOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	base := time.Now().UTC().Truncate(time.Millisecond)
+	for i := 0; i < 10; i++ {
+		if _, err := l.Append([]Record{{
+			Timestamp: base.Add(time.Duration(i) * time.Second),
+			Value:     []byte("v"),
+		}}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cases := []struct {
+		name string
+		at   time.Time
+		want int64
+	}{
+		{"before first", base.Add(-time.Second), 0},
+		{"exact", base.Add(3 * time.Second), 3},
+		{"between", base.Add(4500 * time.Millisecond), 5},
+		{"after last", base.Add(time.Hour), 10},
+	}
+	for _, tc := range cases {
+		got, err := l.OffsetForTimestamp(tc.at)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Fatalf("%s: got %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}

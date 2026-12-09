@@ -5,6 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"strconv"
+	"time"
+
+	"github.com/olhy-services/olhy-tiny-tunnel/pkg/client"
 )
 
 func cmdGroups(args []string) error {
@@ -126,19 +129,27 @@ func groupsInfo(args []string) error {
 func groupsReset(args []string) error {
 	fs := flag.NewFlagSet("groups reset", flag.ContinueOnError)
 	r := bindRemote(fs)
-	offset := fs.String("offset", "", "earliest, latest or a numeric offset (required)")
+	offset := fs.String("offset", "", "earliest, latest or a numeric offset")
+	timestampText := fs.String("timestamp", "", "RFC3339 instant; targets the first record at or after it")
 	partition := fs.Int("partition", -1, "only this partition (-1 for every partition)")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 2 {
-		return fmt.Errorf("usage: tinytunnel groups reset <topic> <group> --offset earliest|latest|N")
+		return fmt.Errorf("usage: tinytunnel groups reset <topic> <group> --offset earliest|latest|N | --timestamp RFC3339")
 	}
-	if *offset == "" {
-		return fmt.Errorf("--offset is required")
+	if (*offset == "") == (*timestampText == "") {
+		return fmt.Errorf("set exactly one of --offset or --timestamp")
 	}
-	if *offset != "earliest" && *offset != "latest" {
+	var timestamp *time.Time
+	if *timestampText != "" {
+		ts, err := time.Parse(time.RFC3339, *timestampText)
+		if err != nil {
+			return fmt.Errorf("--timestamp must be RFC3339: %w", err)
+		}
+		timestamp = &ts
+	} else if *offset != "earliest" && *offset != "latest" {
 		if v, err := strconv.ParseInt(*offset, 10, 64); err != nil || v < 0 {
 			return fmt.Errorf("--offset must be earliest, latest or a non-negative number")
 		}
@@ -154,10 +165,15 @@ func groupsReset(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *r.timeout)
 	defer cancel()
-	if err := c.ResetGroup(ctx, pos[0], pos[1], part, *offset); err != nil {
+	opts := client.ResetOptions{Partition: part, Offset: *offset, Timestamp: timestamp}
+	if err := c.ResetGroup(ctx, pos[0], pos[1], opts); err != nil {
 		return err
 	}
-	fmt.Printf("group %s on %s reset to %s\n", pos[1], pos[0], *offset)
+	target := *offset
+	if timestamp != nil {
+		target = timestamp.UTC().Format(time.RFC3339Nano)
+	}
+	fmt.Printf("group %s on %s reset to %s\n", pos[1], pos[0], target)
 	return nil
 }
 

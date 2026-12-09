@@ -28,6 +28,7 @@ func (m *Metrics) observeHTTP(d time.Duration) {
 type Metrics struct {
 	Published      atomic.Uint64
 	PublishedBytes atomic.Uint64
+	Deduped        atomic.Uint64
 	Consumed       atomic.Uint64
 	Acked          atomic.Uint64
 	Redelivered    atomic.Uint64
@@ -61,6 +62,7 @@ type HistogramSnapshot struct {
 type MetricsSnapshot struct {
 	Published          uint64            `json:"published_total"`
 	PublishedBytes     uint64            `json:"published_bytes_total"`
+	Deduped            uint64            `json:"deduped_total"`
 	Consumed           uint64            `json:"consumed_total"`
 	Acked              uint64            `json:"acked_total"`
 	Redelivered        uint64            `json:"redelivered_total"`
@@ -91,6 +93,7 @@ func (m *Metrics) Snapshot() MetricsSnapshot {
 	return MetricsSnapshot{
 		Published:          m.Published.Load(),
 		PublishedBytes:     m.PublishedBytes.Load(),
+		Deduped:            m.Deduped.Load(),
 		Consumed:           m.Consumed.Load(),
 		Acked:              m.Acked.Load(),
 		Redelivered:        m.Redelivered.Load(),

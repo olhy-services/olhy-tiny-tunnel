@@ -247,6 +247,39 @@ test("next() waits for a message and close() releases it", async () => {
   assert.equal(await pending, null);
 });
 
+test("subscription surfaces draining and keeps msg_id", async () => {
+  const events = [];
+  const client = makeClient();
+  const { subscription, socket } = await open(
+    client,
+    { topic: "orders", group: "billing", consumer: "worker-1" },
+    events,
+  );
+  socket.emit({
+    type: "messages",
+    messages: [
+      {
+        topic: "orders",
+        partition: 1,
+        offset: 4,
+        timestamp: "2026-01-01T00:00:00Z",
+        msg_id: "order-4",
+        value: "x",
+        headers: [],
+      },
+    ],
+  });
+  const message = await subscription.next();
+  assert.equal(message.msg_id, "order-4");
+  socket.emit({ type: "draining", drain_timeout_ms: 5000 });
+  const draining = await waitFor(
+    () => events.find((event) => event.type === "draining"),
+    "draining event",
+  );
+  assert.equal(draining.drainTimeoutMs, 5000);
+  subscription.close();
+});
+
 test("subscription errors from the broker surface as events", async () => {
   const events = [];
   const client = makeClient();

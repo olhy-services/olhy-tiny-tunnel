@@ -20,6 +20,8 @@ export interface Message {
   /** Position inside the partition. Offsets are safe integers in practice. */
   offset: number;
   timestamp: Date;
+  /** Broker-assigned id used for publish deduplication, when present. */
+  msg_id?: string;
   key: Uint8Array | null;
   value: Uint8Array | null;
   headers: Header[];
@@ -35,12 +37,20 @@ export interface PublishMessage {
   /** Explicit partition. When omitted, the key chooses one. */
   partition?: number;
   timestamp?: Date;
+  /**
+   * Idempotency key. Two publishes with the same id inside the broker window
+   * store one message; the second returns the original location with
+   * `deduped` set.
+   */
+  msgId?: string;
 }
 
 /** Where a published message was stored. */
 export interface PublishResult {
   partition: number;
   offset: number;
+  /** True when the broker recognised the msgId and stored nothing new. */
+  deduped: boolean;
 }
 
 /** Snapshot of one partition log. */
@@ -153,14 +163,16 @@ export interface ReadResult {
   nextOffset: number;
 }
 
-/** Move committed offsets. */
+/** Move committed offsets. Set exactly one of offset or timestamp. */
 export interface ResetGroupOptions {
   topic: string;
   group: string;
   /** Omit to reset every partition. */
   partition?: number;
   /** "earliest", "latest" or a decimal offset. */
-  offset: "earliest" | "latest" | number | string;
+  offset?: "earliest" | "latest" | number | string;
+  /** Target the first record at or after this instant. */
+  timestamp?: Date;
   signal?: AbortSignal;
 }
 
@@ -203,6 +215,7 @@ export interface Health {
 export interface MetricsSnapshot {
   published_total: number;
   published_bytes_total: number;
+  deduped_total: number;
   consumed_total: number;
   acked_total: number;
   redelivered_total: number;
@@ -230,6 +243,8 @@ export interface ServerLimits {
   visibility_timeout_ms: number;
   max_attempts: number;
   session_timeout_ms: number;
+  dedupe_window_ms: number;
+  drain_timeout_ms: number;
   default_partitions: number;
   default_retention_ms: number;
   auto_create_topics: boolean;
@@ -349,6 +364,7 @@ export type SubscriptionEvent =
   | { type: "disconnected"; error: Error }
   | { type: "error"; error: Error }
   | { type: "reconnecting"; attempt: number; delayMs: number; error: Error }
+  | { type: "draining"; drainTimeoutMs: number }
   | { type: "closed" };
 
 /** Minimal WebSocket constructor, injectable for tests. */

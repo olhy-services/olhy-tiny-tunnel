@@ -72,10 +72,18 @@ type Config struct {
 	MaxAttempts       int
 	SessionTimeout    time.Duration
 
+	// DedupeWindow enables publish-side deduplication by msg_id. Zero
+	// disables the check but still stores the id on the message.
+	DedupeWindow time.Duration
+
 	Fsync        string
 	SyncInterval time.Duration
 
 	AutoCreateTopics bool
+
+	// DrainTimeout bounds how long a WebSocket consumer has to acknowledge
+	// in-flight messages after the draining event.
+	DrainTimeout time.Duration
 
 	CORSOrigins []string
 
@@ -111,6 +119,7 @@ func Default() Config {
 		VisibilityTimeout:     envMillis("TINYTUNNEL_VISIBILITY_TIMEOUT_MS", 30*time.Second),
 		MaxAttempts:           int(envInt("TINYTUNNEL_MAX_ATTEMPTS", 5)),
 		SessionTimeout:        envMillis("TINYTUNNEL_SESSION_TIMEOUT_MS", 30*time.Second),
+		DedupeWindow:          envMillis("TINYTUNNEL_DEDUPE_WINDOW_MS", 2*time.Minute),
 		Fsync:                 envString("TINYTUNNEL_FSYNC", "interval"),
 		SyncInterval:          envMillis("TINYTUNNEL_SYNC_INTERVAL_MS", 100*time.Millisecond),
 		AutoCreateTopics:      envBool("TINYTUNNEL_AUTO_CREATE_TOPICS", true),
@@ -119,6 +128,7 @@ func Default() Config {
 		WriteTimeout:          envMillis("TINYTUNNEL_WRITE_TIMEOUT_MS", 30*time.Second),
 		IdleTimeout:           envMillis("TINYTUNNEL_IDLE_TIMEOUT_MS", 60*time.Second),
 		ShutdownTimeout:       envMillis("TINYTUNNEL_SHUTDOWN_TIMEOUT_MS", 10*time.Second),
+		DrainTimeout:          envMillis("TINYTUNNEL_DRAIN_TIMEOUT_MS", 5*time.Second),
 		TLSCert:               envString("TINYTUNNEL_TLS_CERT", ""),
 		TLSKey:                envString("TINYTUNNEL_TLS_KEY", ""),
 		TrustedProxy:          envBool("TINYTUNNEL_TRUSTED_PROXY", false),
@@ -163,6 +173,12 @@ func (c Config) Validate() error {
 	}
 	if c.SessionTimeout <= 0 {
 		return fmt.Errorf("config: session timeout must be positive")
+	}
+	if c.DedupeWindow < 0 {
+		return fmt.Errorf("config: dedupe window cannot be negative")
+	}
+	if c.DrainTimeout < 0 {
+		return fmt.Errorf("config: drain timeout cannot be negative")
 	}
 	switch c.Fsync {
 	case "always", "interval", "never":

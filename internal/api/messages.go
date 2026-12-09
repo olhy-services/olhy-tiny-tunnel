@@ -1,7 +1,7 @@
 package api
 
 import (
-	"fmt"
+	"errors"
 	"time"
 
 	"github.com/olhy-services/olhy-tiny-tunnel/internal/broker"
@@ -15,6 +15,7 @@ type apiMessage struct {
 	Partition   int         `json:"partition"`
 	Offset      int64       `json:"offset"`
 	Timestamp   time.Time   `json:"timestamp"`
+	MsgID       string      `json:"msg_id,omitempty"`
 	Key         string      `json:"key,omitempty"`
 	KeyBase64   string      `json:"key_base64,omitempty"`
 	Value       string      `json:"value,omitempty"`
@@ -29,6 +30,7 @@ func messageToAPI(m broker.Message) apiMessage {
 		Partition: m.Partition,
 		Offset:    m.Offset,
 		Timestamp: m.Timestamp,
+		MsgID:     m.MsgID,
 		Headers:   headersToAPI(m.Headers),
 		Attempts:  m.Attempts,
 	}
@@ -43,6 +45,7 @@ func recordToAPI(topic string, partition int, r logstore.Record) apiMessage {
 		Partition: partition,
 		Offset:    r.Offset,
 		Timestamp: r.Timestamp,
+		MsgID:     broker.MsgIDFromHeaders(r.Headers),
 		Headers:   headersToAPI(r.Headers),
 	}
 	out.Key, out.KeyBase64 = binaryString(r.Key)
@@ -54,6 +57,7 @@ func recordToAPI(topic string, partition int, r logstore.Record) apiMessage {
 // distinction between an absent and an explicitly empty value.
 type publishMessage struct {
 	Partition   *int        `json:"partition"`
+	MsgID       *string     `json:"msg_id"`
 	Key         *string     `json:"key"`
 	KeyBase64   *string     `json:"key_base64"`
 	Value       *string     `json:"value"`
@@ -93,14 +97,17 @@ func (p publishMessage) toBroker() (broker.PublishMessage, error) {
 	if err != nil {
 		return broker.PublishMessage{}, err
 	}
+	if p.Partition != nil && *p.Partition < 0 {
+		return broker.PublishMessage{}, errors.New("partition cannot be negative")
+	}
 	out := broker.PublishMessage{
 		Partition: p.Partition,
 		Key:       key,
 		Value:     value,
 		Headers:   headers,
 	}
-	if p.Partition != nil && *p.Partition < 0 {
-		return broker.PublishMessage{}, fmt.Errorf("partition cannot be negative")
+	if p.MsgID != nil {
+		out.MsgID = *p.MsgID
 	}
 	if p.Timestamp != nil {
 		out.Timestamp = p.Timestamp.UTC()

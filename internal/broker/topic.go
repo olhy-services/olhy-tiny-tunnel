@@ -40,12 +40,18 @@ type PublishMessage struct {
 	Value     []byte
 	Headers   []logstore.Header
 	Timestamp time.Time
+	// MsgID deduplicates publishes inside the configured window. It is
+	// persisted as the reserved x-msg-id header.
+	MsgID string
 }
 
-// PublishResult identifies where a message was stored.
+// PublishResult identifies where a message was stored. Deduped is true when the
+// broker recognised the msg_id and returned the original location instead of
+// appending a second copy.
 type PublishResult struct {
 	Partition int   `json:"partition"`
 	Offset    int64 `json:"offset"`
+	Deduped   bool  `json:"deduped,omitempty"`
 }
 
 // PartitionStats is a snapshot of one partition.
@@ -189,11 +195,13 @@ func (t *topic) Publish(msgs []PublishMessage) ([]PublishResult, error) {
 		default:
 			p = int((t.rr.Add(1) - 1) % uint64(n))
 		}
+		// The reserved header is never taken from the caller: it is written
+		// from MsgID, or dropped when the message has no id.
 		rec := logstore.Record{
 			Timestamp: msg.Timestamp,
 			Key:       msg.Key,
 			Value:     msg.Value,
-			Headers:   msg.Headers,
+			Headers:   withMsgID(msg.Headers, msg.MsgID),
 		}
 		if size := logstore.RecordSize(&rec); size > int64(t.b.cfg.MaxMessageBytes) {
 			return nil, fmt.Errorf("%w: message is %d bytes, max is %d", ErrInvalid, size, t.b.cfg.MaxMessageBytes)

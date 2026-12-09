@@ -33,6 +33,7 @@ interface WireEvent {
   messages?: unknown;
   partition?: number;
   committed_offset?: number;
+  drain_timeout_ms?: number;
 }
 
 interface Waiter {
@@ -74,6 +75,9 @@ function parseEvent(value: unknown): WireEvent | null {
   }
   if (typeof value.committed_offset === "number") {
     event.committed_offset = value.committed_offset;
+  }
+  if (typeof value.drain_timeout_ms === "number") {
+    event.drain_timeout_ms = value.drain_timeout_ms;
   }
   return event;
 }
@@ -418,6 +422,9 @@ export class Subscription {
         }
         case "error":
           this.emit({ type: "error", error: eventError(wire) });
+          break;
+        case "draining":
+          this.emit({ type: "draining", drainTimeoutMs: wire.drain_timeout_ms ?? 0 });
           break;
         default:
           // ready, subscribed, pong, ack, nack and extend confirmations.

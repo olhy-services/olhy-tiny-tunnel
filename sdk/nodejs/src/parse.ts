@@ -109,6 +109,7 @@ export function parsePublishResults(value: unknown): PublishResult[] {
     out.push({
       partition: num(o, "partition", "published[]"),
       offset: num(o, "offset", "published[]"),
+      deduped: optBool(o, "deduped", false),
     });
   }
   return out;
@@ -228,6 +229,7 @@ function parseMetrics(value: unknown): MetricsSnapshot {
   return {
     published_total: optNum(o, "published_total", 0),
     published_bytes_total: optNum(o, "published_bytes_total", 0),
+    deduped_total: optNum(o, "deduped_total", 0),
     consumed_total: optNum(o, "consumed_total", 0),
     acked_total: optNum(o, "acked_total", 0),
     redelivered_total: optNum(o, "redelivered_total", 0),
@@ -251,6 +253,8 @@ function parseLimits(value: unknown): ServerLimits {
     visibility_timeout_ms: optNum(o, "visibility_timeout_ms", 0),
     max_attempts: optNum(o, "max_attempts", 0),
     session_timeout_ms: optNum(o, "session_timeout_ms", 0),
+    dedupe_window_ms: optNum(o, "dedupe_window_ms", 0),
+    drain_timeout_ms: optNum(o, "drain_timeout_ms", 0),
     default_partitions: optNum(o, "default_partitions", 0),
     default_retention_ms: optNum(o, "default_retention_ms", 0),
     auto_create_topics: optBool(o, "auto_create_topics", false),

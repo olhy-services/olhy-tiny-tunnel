@@ -7,6 +7,7 @@ export interface WireMessage {
   partition: number;
   offset: number;
   timestamp: string;
+  msg_id?: string;
   key?: string;
   key_base64?: string;
   value?: string;
@@ -18,6 +19,7 @@ export interface WireMessage {
 /** Wire shape of one message to publish. */
 export interface WirePublishMessage {
   partition?: number;
+  msg_id?: string;
   key?: string;
   key_base64?: string;
   value?: string;
@@ -80,6 +82,9 @@ export function encodePublishMessage(message: PublishMessage): WirePublishMessag
   if (message.partition !== undefined) {
     out.partition = message.partition;
   }
+  if (message.msgId !== undefined) {
+    out.msg_id = message.msgId;
+  }
   if (key.text !== undefined) {
     out.key = key.text;
   }
@@ -104,7 +109,7 @@ export function encodePublishMessage(message: PublishMessage): WirePublishMessag
 
 /** Converts one wire message into the public Message shape. */
 export function decodeMessage(wire: WireMessage): Message {
-  return {
+  const message: Message = {
     topic: wire.topic ?? "",
     partition: wire.partition,
     offset: wire.offset,
@@ -114,6 +119,10 @@ export function decodeMessage(wire: WireMessage): Message {
     headers: wire.headers ?? [],
     attempts: wire.attempts ?? 0,
   };
+  if (wire.msg_id !== undefined && wire.msg_id !== "") {
+    message.msg_id = wire.msg_id;
+  }
+  return message;
 }
 
 /** Parses a persisted timestamp defensively. */
@@ -158,6 +167,9 @@ export function readMessages(value: unknown): WireMessage[] {
     };
     if (typeof item.topic === "string") {
       wire.topic = item.topic;
+    }
+    if (typeof item.msg_id === "string") {
+      wire.msg_id = item.msg_id;
     }
     if (typeof item.key === "string") {
       wire.key = item.key;

@@ -214,6 +214,45 @@ func (l *Log) Read(offset int64, maxRecords int, maxBytes int64) ([]Record, erro
 	return out, nil
 }
 
+// OffsetForTimestamp returns the offset of the first retained record whose
+// timestamp is at or after ts. Records are scanned in offset order, so a
+// partition published with out-of-order timestamps resolves to the first
+// matching record. When every retained record is older than ts it returns
+// NextOffset.
+func (l *Log) OffsetForTimestamp(ts time.Time) (int64, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.closed {
+		return 0, ErrClosed
+	}
+	target := ts.UnixMilli()
+	cursor := l.baseOffset
+	for _, seg := range l.segs {
+		if seg.nextOffset <= cursor {
+			continue
+		}
+		for {
+			recs, err := seg.read(cursor, 256, 4<<20, l.opts.MaxRecordBytes)
+			if err != nil {
+				return 0, err
+			}
+			if len(recs) == 0 {
+				break
+			}
+			for _, rec := range recs {
+				if rec.Timestamp.UnixMilli() >= target {
+					return rec.Offset, nil
+				}
+				cursor = rec.Offset + 1
+			}
+		}
+		if cursor < seg.nextOffset {
+			cursor = seg.nextOffset
+		}
+	}
+	return l.nextOffset, nil
+}
+
 func (l *Log) rotateLocked() error {
 	if l.active.dataSize == 0 {
 		return nil
