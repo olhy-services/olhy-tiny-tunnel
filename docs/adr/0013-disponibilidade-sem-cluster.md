@@ -1,6 +1,6 @@
 # 0013 — Disponibilidade sem cluster: um caminho incremental
 
-- Status: proposto
+- Status: aceito (passo 0 implementado em 2026-12-20; ver [ROADMAP](../ROADMAP.md))
 - Data: 2026-12-20
 - Decisores: Thulio Xavier
 

@@ -724,9 +724,10 @@ O Tiny Tunnel é **single-node**. Para aumentar throughput:
 
 Para replicação, sharding entre nós ou failover automático, este não é o produto.
 
-> **Atenção:** o broker ainda não trava o `--data-dir`. Nunca aponte dois
-> processos para o mesmo diretório de dados, nem durante uma troca de versão. A
-> trava é o primeiro item do [roadmap](docs/ROADMAP.md).
+O `--data-dir` fica travado (`flock` no arquivo `LOCK`) enquanto o processo
+roda: um segundo processo no mesmo diretório se recusa a subir e informa o PID de
+quem segura a trava. Um `kill -9` não deixa trava órfã. Em volumes de rede sem
+suporte a `flock` (alguns NFS) a trava não protege.
 
 ---
 
@@ -745,17 +746,22 @@ Limitações atuais, assumidas de propósito:
 - **Histórico curto no console**: a telemetria cobre até 15 minutos, amostrados
   enquanto alguém lê; histórico de longo prazo é papel do Prometheus.
 
-Avanços planejados, em ordem, estão em [`docs/ROADMAP.md`](docs/ROADMAP.md)
+O foco do projeto é ser **o melhor broker de um nó para times e produtos pequenos
+e médios**, com prioridade para estabilidade, velocidade, resiliência e
+confiabilidade ([ADR 0014](docs/adr/0014-foco-em-times-pequenos-e-medios.md)).
+Os avanços, em ordem e com estado, estão em [`docs/ROADMAP.md`](docs/ROADMAP.md)
 (nada ali é promessa de data). O principal é disponibilidade **sem** cluster
 ([ADR 0013](docs/adr/0013-disponibilidade-sem-cluster.md)):
 
-0. trava exclusiva do diretório de dados, para dois processos nunca escreverem
-   no mesmo log — hoje essa proteção não existe;
+0. trava exclusiva do diretório de dados — **feito**;
 1. ativo/passivo com volume compartilhado;
 2. backup contínuo dos segmentos fechados para storage S3-compatível;
 3. réplica assíncrona só de leitura, com promoção manual.
 
-Cluster com consenso continua fora do escopo
+Depois vêm quotas e permissão por tópico, compressão, lote automático no SDK e
+deduplicação persistente. Cluster com consenso, protocolo binário, transações e
+o resto do que separa um nó de um Kafka de milhares de nós ficam registrados como
+futuro distante no mesmo arquivo
 ([ADR 0005](docs/adr/0005-single-node-primeiro.md)).
 
 O estudo comparativo com o NATS, com o que foi adotado e o que ficou de fora,

@@ -26,10 +26,13 @@ var (
 	ErrInvalid = errors.New("broker: invalid argument")
 	// ErrClosed is returned after the broker has shut down.
 	ErrClosed = errors.New("broker: closed")
+	// ErrDataDirLocked means another process already holds the data directory.
+	ErrDataDirLocked = errors.New("broker: data directory is in use by another process")
 )
 
 // Broker owns all topics, logs and consumer groups.
 type Broker struct {
+	lock    *os.File // exclusive flock on <data-dir>/LOCK, held until Close
 	cfg     config.Config
 	logger  *slog.Logger
 	metrics *Metrics
@@ -58,7 +61,12 @@ func New(cfg config.Config, logger *slog.Logger) (*Broker, error) {
 			return nil, err
 		}
 	}
+	lock, err := lockDataDir(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
 	b := &Broker{
+		lock:    lock,
 		cfg:     cfg,
 		logger:  logger,
 		metrics: &Metrics{},
@@ -68,9 +76,11 @@ func New(cfg config.Config, logger *slog.Logger) (*Broker, error) {
 		start:   time.Now(),
 	}
 	if err := b.loadTopics(); err != nil {
+		_ = b.Close()
 		return nil, err
 	}
 	if err := b.loadGroups(); err != nil {
+		_ = b.Close()
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -886,5 +896,11 @@ func (b *Broker) Close() error {
 			first = err
 		}
 	}
+	// Released last, after every file is flushed and closed, so a standby
+	// waiting on the lock never opens a half-closed log.
+	if err := unlockDataDir(b.lock); err != nil && first == nil {
+		first = err
+	}
+	b.lock = nil
 	return first
 }

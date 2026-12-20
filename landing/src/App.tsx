@@ -66,7 +66,8 @@ const ADRS: Array<[string, string, string]> = [
   ["0010", "Dedupe de publish por msg_id em memória, com janela configurável", "0010-dedupe-por-msg-id-em-memoria"],
   ["0011", "Reset de grupo por timestamp, com exatamente um alvo", "0011-reset-por-timestamp"],
   ["0012", "Drain de WebSocket no shutdown e reconexão automática no SDK Go", "0012-drain-de-websocket-e-reconexao"],
-  ["0013", "Disponibilidade sem cluster: trava do diretório, ativo/passivo e backup (proposta)", "0013-disponibilidade-sem-cluster"],
+  ["0013", "Disponibilidade sem cluster: trava do diretório, ativo/passivo e backup", "0013-disponibilidade-sem-cluster"],
+  ["0014", "Foco: o melhor broker de um nó para times pequenos e médios", "0014-foco-em-times-pequenos-e-medios"],
 ];
 
 const COMPARISON = [
@@ -95,6 +96,8 @@ const LINKS = [
   { label: "README completo", href: `${REPO}#readme` },
   { label: "Referência da API", href: `${REPO}/blob/main/docs/API.md` },
   { label: "ADRs", href: `${REPO}/tree/main/docs/adr` },
+  { label: "Roadmap", href: `${REPO}/blob/main/docs/ROADMAP.md` },
+  { label: "Benchmark", href: `${REPO}/blob/main/docs/BENCHMARK.md` },
   { label: "SDK Node.js", href: `${REPO}/tree/main/sdk/nodejs` },
   { label: "SDK Go (pkg/client)", href: `${REPO}/tree/main/pkg/client` },
   { label: "Licença", href: `${REPO}/blob/main/LICENSE` },
@@ -341,7 +344,7 @@ export default function App() {
               <h2>Arquitetura registrada, não herdada.</h2>
               <p>
                 Toda decisão que mudou o contrato do broker virou uma ADR com contexto,
-                alternativas e consequências. São 13 documentos públicos no repositório.
+                alternativas e consequências. São 14 documentos públicos no repositório.
               </p>
             </div>
             <div className="adr-grid">
@@ -410,6 +413,10 @@ export default function App() {
                   <li>eventos entre serviços do mesmo produto</li>
                   <li>fan-out de webhooks e integrações</li>
                   <li>ambientes pequenos que precisam de persistência real</li>
+                  <li>
+                    até ~25 mil msg/s uma a uma e ~230 mil em lote, medidos num notebook (
+                    <a href={`${REPO}/blob/main/docs/BENCHMARK.md`} target="_blank" rel="noreferrer">benchmark</a>)
+                  </li>
                 </ul>
               </div>
               <div className="fit-card fit-no panel">

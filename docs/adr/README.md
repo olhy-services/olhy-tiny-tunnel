@@ -35,7 +35,8 @@ próxima pessoa vai relitigar.
 | [0010](0010-dedupe-por-msg-id-em-memoria.md) | Dedupe de publish por `msg_id` em memória, com janela configurável | aceito |
 | [0011](0011-reset-por-timestamp.md) | Reset de grupo por timestamp, com exatamente um alvo | aceito |
 | [0012](0012-drain-de-websocket-e-reconexao.md) | Drain de WebSocket no shutdown e reconexão automática no SDK Go | aceito |
-| [0013](0013-disponibilidade-sem-cluster.md) | Disponibilidade sem cluster: trava do diretório, ativo/passivo, backup e réplica assíncrona | proposto |
+| [0013](0013-disponibilidade-sem-cluster.md) | Disponibilidade sem cluster: trava do diretório, ativo/passivo, backup e réplica assíncrona | aceito |
+| [0014](0014-foco-em-times-pequenos-e-medios.md) | Foco: o melhor broker de um nó para times pequenos e médios; escala tipo Netflix fica como futuro distante | aceito |
 
 ## Como propor
 
