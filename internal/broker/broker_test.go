@@ -679,3 +679,21 @@ func TestReservedHeaderIsNeverTakenFromTheCaller(t *testing.T) {
 		t.Fatalf("msg id = %q, want real", out.Messages[1].MsgID)
 	}
 }
+
+func TestDeleteGroupRejectsInvalidTopicName(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AutoCreateTopics = true
+	b := newTestBroker(t, cfg)
+	if _, err := b.Publish("orders", []PublishMessage{{Value: []byte("a")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Consume(ConsumeRequest{Topic: "orders", Group: "g", Consumer: "c", MaxMessages: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DeleteGroup("g", "../../escape"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("DeleteGroup traversal error = %v, want ErrInvalid", err)
+	}
+	if err := b.DeleteGroup("g", "orders"); err != nil {
+		t.Fatalf("DeleteGroup valid topic: %v", err)
+	}
+}

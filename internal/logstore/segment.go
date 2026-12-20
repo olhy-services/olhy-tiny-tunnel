@@ -50,7 +50,7 @@ func openSegment(dir string, base int64, indexInterval int64, maxRecord int64) (
 		indexInterval: indexInterval,
 	}
 
-	data, err := os.OpenFile(s.dataPath, os.O_RDWR|os.O_CREATE, 0o644)
+	data, err := os.OpenFile(s.dataPath, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func openSegment(dir string, base int64, indexInterval int64, maxRecord int64) (
 	}
 	s.dataSize = info.Size()
 
-	indexFile, err := os.OpenFile(s.indexPath, os.O_RDWR|os.O_CREATE, 0o644)
+	indexFile, err := os.OpenFile(s.indexPath, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		data.Close()
 		return nil, err

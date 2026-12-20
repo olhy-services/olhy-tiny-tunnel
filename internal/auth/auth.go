@@ -71,19 +71,25 @@ func (m *Manager) Enabled() bool {
 	return len(m.env) > 0 || len(m.keys) > 0
 }
 
+// hashToken returns the fixed-length SHA-256 hex digest of a token.
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
 // Authenticate returns the role and a non-secret actor label for a token, or
 // an empty role when the token is invalid.
 func (m *Manager) Authenticate(token string) (config.Role, string) {
 	if token == "" {
 		return "", ""
 	}
-	hash := sha256.Sum256([]byte(token))
-	hashed := hex.EncodeToString(hash[:])
+	hashed := hashToken(token)
 
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for i, k := range m.env {
-		if subtle.ConstantTimeCompare([]byte(k.Key), []byte(token)) == 1 {
+		// Compare fixed-length digests so token length never influences timing.
+		if subtle.ConstantTimeCompare([]byte(hashToken(k.Key)), []byte(hashed)) == 1 {
 			return k.Role, fmt.Sprintf("env:%d", i+1)
 		}
 	}

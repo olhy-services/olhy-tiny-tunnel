@@ -1,11 +1,15 @@
 (function () {
   "use strict";
 
+  // Older builds persisted the API key in localStorage; drop it so only the
+  // per-tab sessionStorage copy remains.
+  try { localStorage.removeItem("tt.token"); } catch (e) {}
+
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
   const state = {
-    token: localStorage.getItem("tt.token") || "",
+    token: sessionStorage.getItem("tt.token") || "",
     server: null,
     view: null,
     lastRefresh: 0,
@@ -1112,7 +1116,7 @@
     state.token = token;
     try {
       await api("/v1/server");
-      localStorage.setItem("tt.token", token);
+      sessionStorage.setItem("tt.token", token);
       showApp();
       toast("Conectado.");
       if (!location.hash) location.hash = "#/overview";
@@ -1125,7 +1129,7 @@
 
   $("#logout").addEventListener("click", () => {
     state.token = "";
-    localStorage.removeItem("tt.token");
+    sessionStorage.removeItem("tt.token");
     showLogin("");
   });
 

@@ -27,7 +27,7 @@ type offsetLine struct {
 }
 
 func openOffsetStore(path string, syncMode bool) (*offsetStore, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
 	}
 	s := &offsetStore{path: path, values: map[int]int64{}, syncMode: syncMode}
@@ -56,7 +56,7 @@ func openOffsetStore(path string, syncMode bool) (*offsetStore, error) {
 	if err := s.compactLocked(); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ func openOffsetStore(path string, syncMode bool) (*offsetStore, error) {
 
 func (s *offsetStore) compactLocked() error {
 	tmp := s.path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -168,7 +168,7 @@ func (s *offsetStore) write(partition int, offset int64, force bool) error {
 			s.file = nil
 			return err
 		}
-		f, err := os.OpenFile(s.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+		f, err := os.OpenFile(s.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 		if err != nil {
 			s.file = nil
 			return err

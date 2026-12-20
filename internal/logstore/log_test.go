@@ -273,3 +273,33 @@ func TestOffsetForTimestamp(t *testing.T) {
 		}
 	}
 }
+
+func TestFilesArePrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "partition")
+	l, err := Open(dir, testOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Append([]Record{{Value: []byte("secret")}}, true); err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("file %s permissions = %o, want 600", e.Name(), perm)
+		}
+	}
+	if info, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	} else if perm := info.Mode().Perm(); perm != 0o750 {
+		t.Fatalf("dir permissions = %o, want 750", perm)
+	}
+}

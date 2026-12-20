@@ -88,7 +88,7 @@ func topicDir(dataDir, name string) string {
 
 func newTopic(b *Broker, meta TopicMeta) (*topic, error) {
 	dir := topicDir(b.cfg.DataDir, meta.Name)
-	if err := os.MkdirAll(filepath.Join(dir, "partitions"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "partitions"), 0o750); err != nil {
 		return nil, err
 	}
 	t := &topic{b: b, meta: meta, dir: dir}
@@ -153,7 +153,7 @@ func (t *topic) saveMeta() error {
 		return err
 	}
 	tmp := filepath.Join(t.dir, "topic.json.tmp")
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, filepath.Join(t.dir, "topic.json"))

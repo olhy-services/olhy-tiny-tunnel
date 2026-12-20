@@ -74,16 +74,24 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	role := config.RoleAdmin
 	actor := "anonymous"
 	if s.keys.Enabled() {
+		ip := s.clientIP(r)
+		if !s.failures.allow(ip) {
+			w.Header().Set("Retry-After", "60")
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed authentication attempts, try again later")
+			return
+		}
 		token := bearerToken(r)
 		if token == "" {
 			token = strings.TrimSpace(r.URL.Query().Get("token"))
 		}
 		authedRole, authedActor := s.keys.Authenticate(token)
 		if !authedRole.Valid() {
+			s.failures.fail(ip)
 			w.Header().Set("WWW-Authenticate", `Bearer realm="olhy-tiny-tunnel"`)
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid API key")
 			return
 		}
+		s.failures.success(ip)
 		role, actor = authedRole, authedActor
 	}
 	if role.Level() < config.RoleRead.Level() {
@@ -151,6 +159,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var session *wsSession
+	sessionTopic, sessionGroup := "", ""
 	results := make(chan wsResult, 1)
 	pending := make(map[wsOffset]struct{})
 	stopFetch := func() {
@@ -166,6 +175,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		}
 		stopFetch()
 		session = nil
+		sessionTopic, sessionGroup = "", ""
 	}
 	clearPending := func() { pending = make(map[wsOffset]struct{}) }
 	defer stopSession()
@@ -244,6 +254,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				session = newWSSession(ctx, s, req, results)
+				sessionTopic, sessionGroup = req.Topic, req.Group
 				if !write(wsEvent{Type: "subscribed", Topic: cmd.Topic, Group: cmd.Group}) {
 					return
 				}
@@ -259,6 +270,12 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 			case "ack", "nack", "extend":
 				if session == nil {
 					if !write(wsEvent{Type: "error", Code: "not_subscribed", Message: "subscribe before acknowledging messages"}) {
+						return
+					}
+					continue
+				}
+				if cmd.Topic != sessionTopic || cmd.Group != sessionGroup {
+					if !write(wsEvent{Type: "error", Code: "invalid_request", Message: "topic and group must match the active subscription"}) {
 						return
 					}
 					continue

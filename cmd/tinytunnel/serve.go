@@ -137,6 +137,7 @@ func cmdServe(args []string) error {
 		ReadHeaderTimeout: cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
+		MaxHeaderBytes:    cfg.MaxHeaderBytes,
 	}
 
 	ln, err := net.Listen("tcp", cfg.Addr)

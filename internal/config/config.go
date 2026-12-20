@@ -91,6 +91,7 @@ type Config struct {
 	WriteTimeout    time.Duration
 	IdleTimeout     time.Duration
 	ShutdownTimeout time.Duration
+	MaxHeaderBytes  int
 
 	TLSCert string
 	TLSKey  string
@@ -128,6 +129,7 @@ func Default() Config {
 		WriteTimeout:          envMillis("TINYTUNNEL_WRITE_TIMEOUT_MS", 30*time.Second),
 		IdleTimeout:           envMillis("TINYTUNNEL_IDLE_TIMEOUT_MS", 60*time.Second),
 		ShutdownTimeout:       envMillis("TINYTUNNEL_SHUTDOWN_TIMEOUT_MS", 10*time.Second),
+		MaxHeaderBytes:        int(envSize("TINYTUNNEL_MAX_HEADER_BYTES", 1<<20)),
 		DrainTimeout:          envMillis("TINYTUNNEL_DRAIN_TIMEOUT_MS", 5*time.Second),
 		TLSCert:               envString("TINYTUNNEL_TLS_CERT", ""),
 		TLSKey:                envString("TINYTUNNEL_TLS_KEY", ""),
@@ -190,6 +192,9 @@ func (c Config) Validate() error {
 	}
 	if c.ReadTimeout < 0 || c.WriteTimeout < 0 || c.IdleTimeout < 0 {
 		return fmt.Errorf("config: http timeouts cannot be negative")
+	}
+	if c.MaxHeaderBytes < 1024 {
+		return fmt.Errorf("config: max header bytes must be at least 1024")
 	}
 	if (c.TLSCert == "") != (c.TLSKey == "") {
 		return fmt.Errorf("config: tls cert and key must be provided together")

@@ -507,6 +507,31 @@ func TestWebSocketConsumer(t *testing.T) {
 	if len(messages) != 1 || messages[0].Value != "over-websocket" {
 		t.Fatalf("messages = %+v", messages)
 	}
+	badAck := map[string]any{
+		"type": "ack", "topic": "stream", "group": "other-group",
+		"partition": messages[0].Partition, "offsets": []int64{messages[0].Offset},
+	}
+	if err := conn.WriteJSON(badAck); err != nil {
+		t.Fatalf("write mismatched ack: %v", err)
+	}
+	for {
+		var raw struct {
+			Type string `json:"type"`
+			Code string `json:"code"`
+		}
+		if err := conn.ReadJSON(&raw); err != nil {
+			t.Fatalf("read mismatched ack: %v", err)
+		}
+		if raw.Type == "error" {
+			if raw.Code != "invalid_request" {
+				t.Fatalf("mismatched ack error code = %q", raw.Code)
+			}
+			break
+		}
+		if raw.Type == "ack" {
+			t.Fatal("ack for another group was accepted")
+		}
+	}
 	ack := map[string]any{
 		"type": "ack", "topic": "stream", "group": "g",
 		"partition": messages[0].Partition, "offsets": []int64{messages[0].Offset},
@@ -529,6 +554,31 @@ func TestWebSocketConsumer(t *testing.T) {
 			break
 		}
 	}
+}
+
+func TestWebSocketAuthFailuresRateLimited(t *testing.T) {
+	e := newEnv(t, []config.EnvKey{{Key: "valid-key", Role: config.RoleRead}})
+	wsURL := "ws" + strings.TrimPrefix(e.server.URL, "http") + "/v1/ws?token=wrong"
+	for i := 0; i < 20; i++ {
+		conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err == nil {
+			conn.Close()
+			t.Fatalf("attempt %d unexpectedly authenticated", i+1)
+		}
+		if resp == nil || resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %v, want 401", i+1, resp)
+		}
+		resp.Body.Close()
+	}
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err == nil {
+		conn.Close()
+		t.Fatal("attempt after lockout unexpectedly authenticated")
+	}
+	if resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("locked out status = %v, want 429", resp)
+	}
+	resp.Body.Close()
 }
 
 func TestValidationErrors(t *testing.T) {

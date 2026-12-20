@@ -56,6 +56,7 @@ func (s *Server) guard(min config.Role, next http.HandlerFunc) http.HandlerFunc 
 			writeError(w, http.StatusForbidden, "forbidden", "this API key does not have the required role")
 			return
 		}
+		s.failures.success(ip)
 		next(w, withPrincipal(r, principal{Role: role, Actor: actor}))
 	}
 }
@@ -122,6 +123,14 @@ func (l *failureLimiter) allow(ip string) bool {
 		return true
 	}
 	return e.count < l.limit
+}
+
+// success clears the failure counter for an address after a valid credential
+// so a shared IP is not locked out by other clients' failed attempts.
+func (l *failureLimiter) success(ip string) {
+	l.mu.Lock()
+	delete(l.entries, ip)
+	l.mu.Unlock()
 }
 
 func (l *failureLimiter) fail(ip string) {

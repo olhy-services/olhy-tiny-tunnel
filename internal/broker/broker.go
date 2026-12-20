@@ -54,7 +54,7 @@ func New(cfg config.Config, logger *slog.Logger) (*Broker, error) {
 		logger = slog.Default()
 	}
 	for _, dir := range []string{cfg.DataDir, filepath.Join(cfg.DataDir, "topics"), filepath.Join(cfg.DataDir, "groups")} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return nil, err
 		}
 	}
@@ -656,6 +656,9 @@ func (b *Broker) TouchGroup(groupName, topicName, consumer string) error {
 // DeleteGroup removes a group and its offsets.
 func (b *Broker) DeleteGroup(groupName, topicName string) error {
 	if err := ValidateGroupName(groupName); err != nil {
+		return err
+	}
+	if err := ValidateTopicName(topicName); err != nil {
 		return err
 	}
 	b.mu.Lock()
