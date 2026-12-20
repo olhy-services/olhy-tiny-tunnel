@@ -59,6 +59,7 @@ Para usar um domínio próprio, descomente e ajuste o bloco `routes` em
 |---|---|
 | `src/App.tsx` | composição das seções e textos |
 | `src/HeroTerminal.tsx` | animação de digitação da sessão de exemplo |
+| `src/ui/` | `Code` e o destacador (`highlight.ts`) usados em todos os blocos de código: shell com prompt `$` não selecionável, Go, TypeScript e respostas HTTP/JSON |
 | `src/pixel/` | pixel art em canvas: motor (`engine.ts`, `PixelCanvas.tsx`), sprites do tatu-bola e dos envelopes, cenas e o medidor de fase do header |
 | `src/BrokerLab.tsx` + `src/lab/` | simulador interativo em quatro modos |
 | `src/ApiExplorer.tsx` | exemplos reais de requisição/resposta |

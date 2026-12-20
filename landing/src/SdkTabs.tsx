@@ -1,5 +1,7 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import CopyButton from "./CopyButton";
+import Code from "./ui/Code";
+import type { Lang as CodeLang } from "./ui/highlight";
 
 type Lang = "go" | "node" | "cli";
 
@@ -128,6 +130,8 @@ tinytunnel keys create ci --role write    # chave dinâmica (hash SHA-256)`,
   },
 ];
 
+const CODE_LANG: Record<Lang, CodeLang> = { go: "go", node: "ts", cli: "shell" };
+
 export default function SdkTabs() {
   const [lang, setLang] = useState<Lang>("go");
   const active = LANGS.find((l) => l.id === lang) ?? LANGS[0];
@@ -171,14 +175,19 @@ export default function SdkTabs() {
           <CopyButton text={active.code} label={`Copiar exemplo de ${active.label}`} />
         </div>
         <pre className="sdk-pre">
-          <code>{active.code}</code>
+          <Code source={active.code} lang={CODE_LANG[active.id]} />
         </pre>
       </div>
-      <ul className="sdk-notes">
-        {active.notes.map((note) => (
-          <li key={note}>{note}</li>
-        ))}
-      </ul>
+      <div className="sdk-notes-panel panel">
+        <div className="win-bar">
+          <span className="win-title">o que saber · {active.label}</span>
+        </div>
+        <ul className="sdk-notes">
+          {active.notes.map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
+      </div>
     </div>
   );
 }

@@ -28,7 +28,7 @@ export default function ArchitectureDiagram() {
         {COLUMNS.map((col, i) => (
           <div key={col.title} className="arch-cell-wrap">
             <div className="arch-cell panel">
-              <span className="arch-step">0{i + 1}</span>
+              <span className="arch-step">camada 0{i + 1}</span>
               <h3 className="arch-title">{col.title}</h3>
               <span className="arch-pkg">{col.pkg}</span>
               <ul className="arch-list">
@@ -39,8 +39,8 @@ export default function ArchitectureDiagram() {
             </div>
             {i < COLUMNS.length - 1 ? (
               <span className="arch-arrow" aria-hidden="true">
-                <svg viewBox="0 0 28 12" width="28" height="12" fill="none">
-                  <path d="M0 6h24M19 1l6 5-6 5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                <svg viewBox="0 0 7 5" width="28" height="20" shapeRendering="crispEdges">
+                  <path d="M0 2h5v1H0zM3 0h1v1H3zM4 1h1v1H4zM5 2h1v1H5zM4 3h1v1H4zM3 4h1v1H3z" fill="currentColor" />
                 </svg>
               </span>
             ) : null}

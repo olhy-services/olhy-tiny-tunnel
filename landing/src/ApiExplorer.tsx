@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import CopyButton from "./CopyButton";
+import Code from "./ui/Code";
 
 type Endpoint = {
   id: string;
@@ -256,7 +257,7 @@ export default function ApiExplorer() {
             <CopyButton text={active.request} label={`Copiar requisição de ${active.label}`} />
           </div>
           <pre className="api-pre">
-            <code>{active.request}</code>
+            <Code source={active.request} lang="shell" />
           </pre>
         </div>
         <div className="api-col">
@@ -265,7 +266,7 @@ export default function ApiExplorer() {
             <CopyButton text={active.response} label={`Copiar resposta de ${active.label}`} />
           </div>
           <pre className="api-pre">
-            <code>{active.response}</code>
+            <Code source={active.response} lang="http" />
           </pre>
         </div>
       </div>

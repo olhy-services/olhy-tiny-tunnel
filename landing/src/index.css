@@ -21,8 +21,13 @@
   --mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --pixel: "Silkscreen", var(--mono);
   --sans: "Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --radius: 6px;
-  --radius-sm: 4px;
+  --radius: 2px;
+  --radius-sm: 2px;
+  --bg-bar: #141a16;
+  --bg-code: #080a09;
+  --accent-line: #2f6a55;
+  --accent-ink-strong: #3f8f72;
+  --shadow-hard: 4px 4px 0 0 #040605;
 }
 
 * { box-sizing: border-box; }

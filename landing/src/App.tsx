@@ -1,10 +1,11 @@
-import { ArrowRight, Terminal } from "lucide-react";
+import { Activity, ArrowRight, HardDrive, ShieldCheck } from "lucide-react";
 import ApiExplorer from "./ApiExplorer";
 import ArchitectureDiagram from "./ArchitectureDiagram";
 import BrokerLab from "./BrokerLab";
 import CopyButton from "./CopyButton";
 import HeroTerminal from "./HeroTerminal";
 import SdkTabs from "./SdkTabs";
+import Code from "./ui/Code";
 import LevelMeter from "./pixel/LevelMeter";
 import PixelCanvas from "./pixel/PixelCanvas";
 import { footerStroll, mascotDig, partitionTunnels, STAGES, surfaceNight } from "./pixel/scenes";
@@ -30,16 +31,22 @@ const SPECS = [
 
 const OPS_CARDS = [
   {
+    icon: HardDrive,
+    tag: "disco",
     title: "Persistência previsível",
     text: "Cada partição é um log append-only em segmentos com índice esparso, CRC32-C por registro e recuperação de cauda parcialmente escrita. Retenção por tempo e/ou tamanho remove segmentos antigos sem parar a escrita.",
     points: ["fsync always, interval (padrão 100 ms) ou never", "purge e retenção por partição", "offsets continuam avançando após purge"],
   },
   {
+    icon: Activity,
+    tag: "operação",
     title: "Operação sem surpresa",
     text: "Telemetria curta amostrada na leitura — sem goroutine de fundo — mais /metrics no formato Prometheus e /healthz público que vira 503 durante o shutdown.",
     points: ["taxas de publicação/consumo/HTTP e latência p95", "histograma de latência e gauges de WebSocket", "drenagem de WebSocket com evento draining"],
   },
   {
+    icon: ShieldCheck,
+    tag: "acesso",
     title: "Segurança de verdade",
     text: "Chaves de API com papéis read < write < admin, guardadas como hash SHA-256, comparação em tempo constante, chaves dinâmicas e diário de auditoria das ações administrativas.",
     points: ["rate limit de autenticação por IP", "CORS configurável e headers de segurança", "segredos nunca em texto no disco"],
@@ -79,7 +86,7 @@ make build
 const QUICKSTART_AUTH = `TINYTUNNEL_API_KEYS="admin-local:admin" ./bin/tinytunnel serve`;
 
 const QUICKSTART_DOCKER = `docker compose up --build
-# ou
+# ou, sem compose:
 docker build -t olhy-tinytunnel:dev .
 docker run --rm -p 8080:8080 -v tt-data:/data olhy-tinytunnel:dev`;
 
@@ -268,6 +275,12 @@ export default function App() {
             <div className="ops-grid">
               {OPS_CARDS.map((card) => (
                 <article key={card.title} className="ops-card panel">
+                  <div className="ops-head">
+                    <span className="ops-icon" aria-hidden="true">
+                      <card.icon size={16} />
+                    </span>
+                    <span className="ops-tag">{card.tag}</span>
+                  </div>
                   <h3>{card.title}</h3>
                   <p>{card.text}</p>
                   <ul>
@@ -389,7 +402,7 @@ export default function App() {
               </table>
             </div>
             <div className="fit-row">
-              <div className="fit-card panel">
+              <div className="fit-card fit-yes panel">
                 <span className="fit-label">Bom para</span>
                 <ul>
                   <li>jobs em background e processamento assíncrono</li>
@@ -398,7 +411,7 @@ export default function App() {
                   <li>ambientes pequenos que precisam de persistência real</li>
                 </ul>
               </div>
-              <div className="fit-card panel">
+              <div className="fit-card fit-no panel">
                 <span className="fit-label">Não é para</span>
                 <ul>
                   <li>replicação entre data centers</li>
@@ -427,48 +440,34 @@ export default function App() {
 
             <div className="start-grid">
               <div className="start-block">
-                <div className="start-label">
-                  <Terminal size={14} aria-hidden="true" />
-                  <span>build local</span>
-                </div>
                 <div className="code-block panel">
-                  <div className="code-bar">
-                    <span className="code-file">terminal</span>
+                  <div className="win-bar">
+                    <span className="win-title">1 · compilar e subir</span>
                     <CopyButton text={QUICKSTART} label="Copiar comandos de build local" />
                   </div>
                   <pre className="code-pre">
-                    <code>{QUICKSTART}</code>
+                    <Code source={QUICKSTART} lang="shell" />
                   </pre>
                 </div>
-                <div className="start-sub">
-                  <div className="start-label">
-                    <span className="label-marker" aria-hidden="true" />
-                    <span>com autenticação desde o primeiro segundo</span>
+                <div className="code-block panel">
+                  <div className="win-bar">
+                    <span className="win-title">2 · com autenticação desde o início</span>
+                    <CopyButton text={QUICKSTART_AUTH} label="Copiar comando com autenticação" />
                   </div>
-                  <div className="code-block panel">
-                    <div className="code-bar">
-                      <span className="code-file">terminal</span>
-                      <CopyButton text={QUICKSTART_AUTH} label="Copiar comando com autenticação" />
-                    </div>
-                    <pre className="code-pre">
-                      <code>{QUICKSTART_AUTH}</code>
-                    </pre>
-                  </div>
+                  <pre className="code-pre">
+                    <Code source={QUICKSTART_AUTH} lang="shell" />
+                  </pre>
                 </div>
               </div>
 
               <div className="start-block">
-                <div className="start-label">
-                  <Terminal size={14} aria-hidden="true" />
-                  <span>docker</span>
-                </div>
                 <div className="code-block panel">
-                  <div className="code-bar">
-                    <span className="code-file">terminal</span>
+                  <div className="win-bar">
+                    <span className="win-title">ou · docker</span>
                     <CopyButton text={QUICKSTART_DOCKER} label="Copiar comandos Docker" />
                   </div>
                   <pre className="code-pre">
-                    <code>{QUICKSTART_DOCKER}</code>
+                    <Code source={QUICKSTART_DOCKER} lang="shell" />
                   </pre>
                 </div>
 
