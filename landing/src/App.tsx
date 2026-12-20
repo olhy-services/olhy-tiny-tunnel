@@ -92,6 +92,14 @@ const QUICKSTART_DOCKER = `docker compose up --build
 docker build -t olhy-tinytunnel:dev .
 docker run --rm -p 8080:8080 -v tt-data:/data olhy-tinytunnel:dev`;
 
+// Medianas de docs/BENCHMARK.md (2026-12-20). Atualize junto com o arquivo.
+const BENCH_ROWS: Array<[string, string, string, string]> = [
+  ["interval", "uma a uma", "24.520", "2,4 ms"],
+  ["interval", "lote de 100", "233.989", "15,6 ms"],
+  ["always", "uma a uma", "5.220", "4,7 ms"],
+  ["always", "lote de 100", "86.276", "87,8 ms"],
+];
+
 const LINKS = [
   { label: "README completo", href: `${REPO}#readme` },
   { label: "Referência da API", href: `${REPO}/blob/main/docs/API.md` },
@@ -413,10 +421,6 @@ export default function App() {
                   <li>eventos entre serviços do mesmo produto</li>
                   <li>fan-out de webhooks e integrações</li>
                   <li>ambientes pequenos que precisam de persistência real</li>
-                  <li>
-                    até ~25 mil msg/s uma a uma e ~230 mil em lote, medidos num notebook (
-                    <a href={`${REPO}/blob/main/docs/BENCHMARK.md`} target="_blank" rel="noreferrer">benchmark</a>)
-                  </li>
                 </ul>
               </div>
               <div className="fit-card fit-no panel">
@@ -428,6 +432,43 @@ export default function App() {
                   <li>substituir Kafka/NATS/Rabbit em larga escala</li>
                 </ul>
               </div>
+            </div>
+            <div className="bench panel">
+              <div className="win-bar">
+                <span className="win-title">benchmark · um nó</span>
+                <span className="win-meta">tinytunnel bench</span>
+              </div>
+              <div className="bench-scroll">
+                <table className="compare-table bench-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">fsync</th>
+                      <th scope="col">Envio</th>
+                      <th scope="col" className="col-tiny">msg/s</th>
+                      <th scope="col">p99</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {BENCH_ROWS.map(([fsync, mode, rate, p99]) => (
+                      <tr key={fsync + mode}>
+                        <th scope="row">{fsync}</th>
+                        <td>{mode}</td>
+                        <td className="col-tiny">{rate}</td>
+                        <td>{p99}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="bench-note">
+                Medido em 2026-12-20 num notebook i5-10210U com SSD NVMe, cliente e servidor na mesma
+                máquina, 16 publicadores, valores de 256 B, mediana de 3 rodadas; p99 é por requisição. É um piso, não um teto: reproduza com{" "}
+                <code>scripts/bench-local.sh</code> e veja o{" "}
+                <a href={`${REPO}/blob/main/docs/BENCHMARK.md`} target="_blank" rel="noreferrer">
+                  método e os demais cenários
+                </a>
+                .
+              </p>
             </div>
           </div>
         </section>

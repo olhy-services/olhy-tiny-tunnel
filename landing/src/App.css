@@ -1657,6 +1657,47 @@
   border-bottom: 0;
 }
 
+.bench {
+  margin-top: 20px;
+  background: var(--bg-raised);
+}
+.bench-scroll {
+  overflow-x: auto;
+}
+.bench-table {
+  min-width: 0;
+}
+.bench-table td,
+.bench-table tbody th {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (max-width: 560px) {
+  .bench-table th,
+  .bench-table td {
+    padding: 11px 10px;
+  }
+  .bench-table tbody th {
+    width: auto;
+  }
+}
+.bench-note {
+  margin: 0;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.bench-note code {
+  font-family: var(--mono);
+  color: var(--ink-soft);
+}
+.bench-note a {
+  color: var(--accent);
+}
+
 .fit-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
