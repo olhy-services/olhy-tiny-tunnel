@@ -33,7 +33,8 @@ type Options struct {
 	// Token is sent as a bearer token on every request. Optional when the
 	// broker runs without authentication.
 	Token string
-	// HTTPClient is used as-is. When nil a client with DefaultTimeout is used.
+	// HTTPClient is used as-is. When nil a client with DefaultTimeout and a
+	// connection pool sized for concurrent publishers is used.
 	HTTPClient *http.Client
 	// UserAgent identifies the client in access logs.
 	UserAgent string
@@ -66,13 +67,33 @@ func New(opts Options) (*Client, error) {
 	base.Path = strings.TrimRight(base.Path, "/")
 	hc := opts.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: DefaultTimeout}
+		hc = defaultHTTPClient()
 	}
 	ua := opts.UserAgent
 	if ua == "" {
 		ua = "tinytunnel-go/0.1"
 	}
 	return &Client{base: base, token: opts.Token, http: hc, userAgent: ua}, nil
+}
+
+// DefaultMaxIdleConnsPerHost is how many idle connections the default client
+// keeps per broker. net/http keeps only 2, so with more concurrent callers
+// every extra request opened and closed its own TCP connection: publishing
+// from 16 goroutines was slower than from one and left thousands of sockets in
+// TIME_WAIT.
+const DefaultMaxIdleConnsPerHost = 64
+
+func defaultHTTPClient() *http.Client {
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          4 * DefaultMaxIdleConnsPerHost,
+		MaxIdleConnsPerHost:   DefaultMaxIdleConnsPerHost,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+	return &http.Client{Timeout: DefaultTimeout, Transport: transport}
 }
 
 // NewFromEnv builds a client from TINYTUNNEL_URL and TINYTUNNEL_TOKEN.
