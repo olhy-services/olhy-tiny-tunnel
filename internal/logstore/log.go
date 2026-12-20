@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -51,7 +52,25 @@ type Log struct {
 	baseOffset int64
 	nextOffset int64
 	closed     bool
+
+	// syncMu serializes fsyncs. durable is the offset below which every record
+	// is known to be on disk; an fsync started after a record was written covers
+	// it, so concurrent writers share one fsync (group commit).
+	syncMu  sync.Mutex
+	durable int64
+	fsyncs  atomic.Int64 // fsyncs issued by SyncThrough, for tests
+	// beforeSync, when set by a test, runs before each fsync to make it slow.
+	beforeSync func()
+	// failed is set by the first fsync error and makes every later write and
+	// sync fail: after a failed fsync the kernel may have dropped dirty pages,
+	// and a later fsync that "succeeds" does not prove they reached the disk.
+	failed atomic.Pointer[syncFailure]
 }
+
+type syncFailure struct{ err error }
+
+// ErrSyncFailed wraps the fsync error that stopped a log from accepting writes.
+var ErrSyncFailed = errors.New("logstore: fsync failed, log is read-only until restart")
 
 // Open opens (or creates) the partition log in dir.
 func Open(dir string, opts Options) (*Log, error) {
@@ -115,10 +134,21 @@ func Open(dir string, opts Options) (*Log, error) {
 // Append writes the records, assigning offsets and timestamps. When syncWrite
 // is true the active segment is fsynced before returning.
 func (l *Log) Append(records []Record, syncWrite bool) ([]int64, error) {
+	offsets, err := l.appendRecords(records)
+	if err != nil || !syncWrite || len(offsets) == 0 {
+		return offsets, err
+	}
+	return offsets, l.SyncThrough(offsets[len(offsets)-1] + 1)
+}
+
+func (l *Log) appendRecords(records []Record) ([]int64, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
 		return nil, ErrClosed
+	}
+	if err := l.failure(); err != nil {
+		return nil, err
 	}
 	if len(records) == 0 {
 		return nil, nil
@@ -158,11 +188,6 @@ func (l *Log) Append(records []Record, syncWrite bool) ([]int64, error) {
 		}
 		offsets[i] = l.nextOffset
 		l.nextOffset++
-	}
-	if syncWrite {
-		if err := l.active.sync(); err != nil {
-			return offsets, err
-		}
 	}
 	l.enforceRetentionLocked(time.Now())
 	return offsets, nil
@@ -257,7 +282,11 @@ func (l *Log) rotateLocked() error {
 	if l.active.dataSize == 0 {
 		return nil
 	}
-	_ = l.active.sync()
+	// The sealed segment stops receiving writes, so this is its last chance to
+	// reach the disk through the group commit path.
+	if err := l.active.sync(); err != nil {
+		return l.fail(err)
+	}
 	seg, err := openSegment(l.dir, l.nextOffset, l.opts.IndexIntervalBytes, l.opts.MaxRecordBytes)
 	if err != nil {
 		return err
@@ -328,15 +357,73 @@ func (l *Log) Purge() error {
 	return nil
 }
 
-// Sync fsyncs the active segment.
+// Sync fsyncs every record written so far.
 func (l *Log) Sync() error {
+	return l.SyncThrough(l.NextOffset())
+}
+
+// SyncThrough returns once every record below end is on disk. Callers that
+// wrote while another fsync was running are covered by the next one, so N
+// concurrent writers cost about two fsyncs instead of N.
+func (l *Log) SyncThrough(end int64) error {
+	l.syncMu.Lock()
+	defer l.syncMu.Unlock()
+	if err := l.failure(); err != nil {
+		return err
+	}
+	if l.durable >= end {
+		return nil
+	}
+	// fsync runs without holding l.mu so writers keep appending meanwhile;
+	// they are covered by the next fsync. Records below target are in seg or
+	// in older segments, which rotateLocked synced before sealing them.
 	l.mu.RLock()
-	defer l.mu.RUnlock()
 	if l.closed {
+		l.mu.RUnlock()
 		return ErrClosed
 	}
-	return l.active.sync()
+	seg, target := l.active, l.nextOffset
+	l.mu.RUnlock()
+	l.fsyncs.Add(1)
+	if l.beforeSync != nil {
+		l.beforeSync()
+	}
+	if err := seg.sync(); err != nil {
+		l.mu.RLock()
+		closed, sealed := l.closed, l.active != seg
+		l.mu.RUnlock()
+		switch {
+		case closed:
+			return ErrClosed
+		case sealed:
+			// Rotated (and synced by rotateLocked, whose failure is sticky)
+			// or purged while this fsync ran: nothing left to flush here.
+			if err := l.failure(); err != nil {
+				return err
+			}
+		default:
+			return l.fail(err)
+		}
+	}
+	l.durable = target
+	return nil
 }
+
+func (l *Log) failure() error {
+	if f := l.failed.Load(); f != nil {
+		return f.err
+	}
+	return nil
+}
+
+func (l *Log) fail(err error) error {
+	wrapped := fmt.Errorf("%w: %w", ErrSyncFailed, err)
+	l.failed.CompareAndSwap(nil, &syncFailure{err: wrapped})
+	return l.failure()
+}
+
+// Failed reports the fsync error that made the log stop accepting writes.
+func (l *Log) Failed() error { return l.failure() }
 
 // OldestOffset is the first offset still retained.
 func (l *Log) OldestOffset() int64 {

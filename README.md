@@ -51,9 +51,11 @@ existente: o protocolo é dele, documentado em [`docs/API.md`](docs/API.md).
 - Telemetria curta no console: taxas de publicação/consumo/HTTP, latência p95 e
   disco livre, amostrados na leitura — sem goroutine de fundo.
 - `/metrics` no formato Prometheus (contadores, gauges de WebSocket e histograma
-  de latência HTTP) e `/healthz` público, que responde `503` durante o shutdown.
+  de latência HTTP) e `/healthz` público, que responde `503` durante o shutdown
+  e quando um fsync falha.
 - SDK Go em `pkg/client`, SDK Node.js em `sdk/nodejs` e CLI `tinytunnel` no
-  mesmo binário, com `bench` para medir vazão e latência de publicação.
+  mesmo binário, com `bench` para medir vazão e latência de publicação, uma a uma
+  ou em lote. Números de referência em [docs/BENCHMARK.md](docs/BENCHMARK.md).
 - WebSocket com reconexão automática nos dois SDKs e drenagem no shutdown: o
   servidor avisa `draining`, espera o ack do que já entregou e só então fecha.
 
@@ -215,7 +217,9 @@ broker particionado.
 4. O lote é agrupado por partição e anexado ao log de cada uma.
 5. O log atribui offsets, codifica o registro com CRC32-C e grava no segmento ativo.
 6. Conforme `fsync`, o segmento é sincronizado antes da resposta (`always`) ou em
-   background (`interval`, padrão a cada 100 ms).
+   background (`interval`, padrão a cada 100 ms). No `always`, publicações
+   simultâneas dividem o mesmo fsync (*group commit*) e as partições de um lote
+   são sincronizadas em paralelo.
 7. A resposta devolve `partition` e `offset` de cada mensagem.
 
 ### Caminho de consumo
@@ -448,6 +452,7 @@ tinytunnel produce pedidos --file ./payload.json -H source=erp
 tinytunnel consume pedidos --group billing --format raw
 tinytunnel consume pedidos --group billing --ws --max 100 --wait 30s
 tinytunnel bench pedidos -n 2000 -c 16 -size 512
+tinytunnel bench pedidos -n 200000 -c 16 -batch 100
 ```
 
 ---
@@ -652,7 +657,11 @@ Para reportar vulnerabilidades, siga [`SECURITY.md`](SECURITY.md).
 `GET /healthz` é público e devolve status, prontidão, versão e uptime. Durante o
 shutdown o processo entra em drenagem antes de fechar o listener e o endpoint
 responde `503` com `status: "draining"`, para um load balancer parar de mandar
-tráfego novo. Os logs são estruturados (`slog`), em JSON por padrão, com nível
+tráfego novo. Se um fsync falhar, a partição passa a recusar escritas até o
+processo reiniciar (as publicações recebem `503 storage_failed`) e o endpoint
+responde `503` com `status: "storage_failed"`: depois de um fsync com erro, o
+kernel pode ter descartado dados, e aceitar novas escritas esconderia a perda.
+Os logs são estruturados (`slog`), em JSON por padrão, com nível
 configurável.
 
 `GET /v1/telemetry` (role `read`) devolve a janela curta do console: até 180
@@ -709,6 +718,8 @@ O Tiny Tunnel é **single-node**. Para aumentar throughput:
 - aumente o número de partições (tópicos novos; partições existentes não mudam);
 - rode mais consumidores no mesmo grupo (a atribuição divide as partições);
 - separe tópicos diferentes em brokers diferentes;
+- publique em lote: 100 mensagens por requisição rendem ~10 vezes mais que uma a
+  uma (ver [docs/BENCHMARK.md](docs/BENCHMARK.md));
 - use `fsync=interval` em vez de `always` quando a durabilidade imediata não for crítica.
 
 Para replicação, sharding entre nós ou failover automático, este não é o produto.

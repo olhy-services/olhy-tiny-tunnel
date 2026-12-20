@@ -747,6 +747,28 @@ func (b *Broker) Stats() Stats {
 	return st
 }
 
+// StorageError returns the first fsync failure that stopped a partition from
+// accepting writes, or nil while every partition is writable.
+func (b *Broker) StorageError() error {
+	b.mu.RLock()
+	topics := make([]*topic, 0, len(b.topics))
+	for _, t := range b.topics {
+		topics = append(topics, t)
+	}
+	b.mu.RUnlock()
+	for _, t := range topics {
+		t.mu.RLock()
+		for _, l := range t.logs {
+			if err := l.Failed(); err != nil {
+				t.mu.RUnlock()
+				return err
+			}
+		}
+		t.mu.RUnlock()
+	}
+	return nil
+}
+
 // Metrics returns the counter snapshot.
 func (b *Broker) Metrics() MetricsSnapshot { return b.metrics.Snapshot() }
 
@@ -818,7 +840,9 @@ func (b *Broker) syncLoop(ctx context.Context) {
 			}
 			b.mu.RUnlock()
 			for _, t := range topics {
-				t.sync()
+				if err := t.sync(); err != nil && t.syncFailureLogged.CompareAndSwap(false, true) {
+					b.logger.Error("fsync failed, topic stopped accepting writes", "topic", t.meta.Name, "error", err)
+				}
 			}
 			for _, g := range groups {
 				g.syncOffsets()

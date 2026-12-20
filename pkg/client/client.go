@@ -67,7 +67,7 @@ func New(opts Options) (*Client, error) {
 	base.Path = strings.TrimRight(base.Path, "/")
 	hc := opts.HTTPClient
 	if hc == nil {
-		hc = defaultHTTPClient()
+		hc = NewHTTPClient(DefaultTimeout)
 	}
 	ua := opts.UserAgent
 	if ua == "" {
@@ -83,7 +83,10 @@ func New(opts Options) (*Client, error) {
 // TIME_WAIT.
 const DefaultMaxIdleConnsPerHost = 64
 
-func defaultHTTPClient() *http.Client {
+// NewHTTPClient returns an http.Client with the given timeout and a connection
+// pool sized for concurrent publishers. Pass it in Options.HTTPClient when you
+// need a different timeout but want to keep the pooling.
+func NewHTTPClient(timeout time.Duration) *http.Client {
 	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:     true,
@@ -93,7 +96,7 @@ func defaultHTTPClient() *http.Client {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}
-	return &http.Client{Timeout: DefaultTimeout, Transport: transport}
+	return &http.Client{Timeout: timeout, Transport: transport}
 }
 
 // NewFromEnv builds a client from TINYTUNNEL_URL and TINYTUNNEL_TOKEN.

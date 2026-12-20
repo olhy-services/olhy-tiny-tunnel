@@ -115,6 +115,9 @@ func (s *Server) writeBrokerError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
 	case errors.Is(err, broker.ErrInvalid), errors.Is(err, logstore.ErrTooLarge):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	case errors.Is(err, logstore.ErrSyncFailed):
+		s.logger.Error("write refused after fsync failure", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "storage_failed", "storage failed, this broker no longer accepts writes")
 	case errors.Is(err, broker.ErrClosed):
 		writeError(w, http.StatusServiceUnavailable, "shutting_down", err.Error())
 	default:

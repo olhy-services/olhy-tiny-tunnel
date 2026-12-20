@@ -40,6 +40,7 @@ Todo erro retorna o mesmo formato:
 | 500 | `internal_error` | Falha inesperada (detalhe fica no log). |
 | 503 | `shutting_down` | Broker em encerramento. |
 | 503 | `draining` | Nova conexão `/v1/ws` durante a drenagem do shutdown. |
+| 503 | `storage_failed` | Um fsync falhou; a partição recusa escritas até o processo reiniciar. |
 
 O decoder rejeita campos desconhecidos (`DisallowUnknownFields`). Um typo em
 `max_messsages` falha em vez de ser ignorado.
@@ -76,8 +77,12 @@ chave de header até 1 KiB, valor até 64 KiB.
 
 Durante o shutdown o processo entra em drenagem **antes** de fechar o listener:
 `GET /healthz` responde `503` com `{"status":"draining","ready":false}`. Um load
-balancer que consulta o endpoint para de mandar tráfego novo antes do corte. O
-endpoint é público e não revela segredos.
+balancer que consulta o endpoint para de mandar tráfego novo antes do corte.
+
+Se um fsync falhar em qualquer partição, o endpoint passa a responder `503` com
+`{"status":"storage_failed","ready":false}` até o processo reiniciar, e as
+publicações nessa partição recebem `503 storage_failed`. Leituras continuam
+funcionando. O endpoint é público e não revela segredos.
 
 ### `GET /metrics` — `read`
 

@@ -16,6 +16,8 @@ type benchResult struct {
 	Topic             string  `json:"topic"`
 	Messages          int     `json:"messages"`
 	Concurrency       int     `json:"concurrency"`
+	Batch             int     `json:"batch"`
+	Requests          int     `json:"requests"`
 	ValueBytes        int     `json:"value_bytes"`
 	DurationMs        int64   `json:"duration_ms"`
 	MessagesPerSecond float64 `json:"messages_per_second"`
@@ -35,6 +37,7 @@ func cmdBench(args []string) error {
 	count := fs.Int("n", 1000, "messages to publish")
 	size := fs.Int("size", 256, "value size in bytes")
 	concurrency := fs.Int("c", 16, "concurrent publishers")
+	batch := fs.Int("batch", 1, "messages per publish request")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -52,6 +55,9 @@ func cmdBench(args []string) error {
 	if *concurrency < 1 || *concurrency > 256 {
 		return fmt.Errorf("--c must be between 1 and 256")
 	}
+	if *batch < 1 || *batch > 1000 {
+		return fmt.Errorf("--batch must be between 1 and 1000")
+	}
 
 	c, err := r.client()
 	if err != nil {
@@ -61,8 +67,14 @@ func cmdBench(args []string) error {
 	for i := range value {
 		value[i] = 'x'
 	}
+	msgs := make([]client.PublishMessage, *batch)
+	for i := range msgs {
+		msgs[i] = client.PublishMessage{Value: value}
+	}
 
-	jobs := make(chan struct{})
+	// Each job is one request carrying n messages; latency is per request.
+	jobs := make(chan int)
+	var published atomic.Int64
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	latencies := make([]time.Duration, 0, *count)
@@ -74,9 +86,9 @@ func cmdBench(args []string) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for range jobs {
+			for n := range jobs {
 				t0 := time.Now()
-				_, err := c.Publish(context.Background(), topic, client.PublishMessage{Value: value})
+				_, err := c.Publish(context.Background(), topic, msgs[:n]...)
 				if err != nil {
 					failures.Add(1)
 					mu.Lock()
@@ -87,14 +99,15 @@ func cmdBench(args []string) error {
 					continue
 				}
 				d := time.Since(t0)
+				published.Add(int64(n))
 				mu.Lock()
 				latencies = append(latencies, d)
 				mu.Unlock()
 			}
 		}()
 	}
-	for i := 0; i < *count; i++ {
-		jobs <- struct{}{}
+	for left := *count; left > 0; left -= *batch {
+		jobs <- min(left, *batch)
 	}
 	close(jobs)
 	wg.Wait()
@@ -114,12 +127,14 @@ func cmdBench(args []string) error {
 	seconds := elapsed.Seconds()
 	result := benchResult{
 		Topic:             topic,
-		Messages:          len(latencies),
+		Messages:          int(published.Load()),
 		Concurrency:       *concurrency,
+		Batch:             *batch,
+		Requests:          len(latencies),
 		ValueBytes:        *size,
 		DurationMs:        elapsed.Milliseconds(),
-		MessagesPerSecond: float64(len(latencies)) / seconds,
-		BytesPerSecond:    float64(len(latencies)*(*size)) / seconds,
+		MessagesPerSecond: float64(published.Load()) / seconds,
+		BytesPerSecond:    float64(published.Load()*int64(*size)) / seconds,
 		P50Ms:             percentile(0.50),
 		P95Ms:             percentile(0.95),
 		P99Ms:             percentile(0.99),
@@ -131,11 +146,12 @@ func cmdBench(args []string) error {
 	fmt.Printf("topic:       %s\n", result.Topic)
 	fmt.Printf("messages:    %d\n", result.Messages)
 	fmt.Printf("concurrency: %d\n", result.Concurrency)
+	fmt.Printf("batch:       %d (%d requests)\n", result.Batch, result.Requests)
 	fmt.Printf("value:       %d B\n", result.ValueBytes)
 	fmt.Printf("duration:    %s\n", elapsed.Round(time.Millisecond))
 	fmt.Printf("throughput:  %.0f msg/s\n", result.MessagesPerSecond)
 	fmt.Printf("bytes:       %s/s\n", humanBytes(int64(result.BytesPerSecond)))
-	fmt.Printf("latency:     p50=%.2fms p95=%.2fms p99=%.2fms max=%.2fms\n",
+	fmt.Printf("latency:     (per request) p50=%.2fms p95=%.2fms p99=%.2fms max=%.2fms\n",
 		result.P50Ms, result.P95Ms, result.P99Ms, result.MaxMs)
 	return nil
 }

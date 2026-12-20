@@ -2,6 +2,7 @@ package broker
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -80,6 +81,9 @@ type topic struct {
 	mu  sync.RWMutex
 	rr  atomic.Uint64
 	del bool
+
+	// syncFailureLogged keeps a stuck fsync from being logged every tick.
+	syncFailureLogged atomic.Bool
 }
 
 func topicDir(dataDir, name string) string {
@@ -221,17 +225,25 @@ func (t *topic) Publish(msgs []PublishMessage) ([]PublishResult, error) {
 	}
 	sort.Ints(partitions)
 
-	syncWrite := t.b.cfg.Fsync == "always"
 	var publishedBytes int64
+	ends := make(map[int]int64, len(partitions))
 	for _, p := range partitions {
 		b := batches[p]
-		offsets, err := logs[p].Append(b.recs, syncWrite)
+		offsets, err := logs[p].Append(b.recs, false)
 		if err != nil {
 			return results, err
 		}
 		for j, idx := range b.idx {
 			results[idx] = PublishResult{Partition: p, Offset: offsets[j]}
 			publishedBytes += logstore.RecordSize(&b.recs[j])
+		}
+		ends[p] = offsets[len(offsets)-1] + 1
+	}
+	// fsync=always: the partitions touched by this request are flushed in
+	// parallel, and each flush is shared with concurrent requests.
+	if t.b.cfg.Fsync == "always" {
+		if err := syncPartitions(logs, ends); err != nil {
+			return results, err
 		}
 	}
 
@@ -322,12 +334,37 @@ func (t *topic) enforceRetention(now time.Time) {
 	}
 }
 
-func (t *topic) sync() {
+func syncPartitions(logs []*logstore.Log, ends map[int]int64) error {
+	if len(ends) == 1 {
+		for p, end := range ends {
+			return logs[p].SyncThrough(end)
+		}
+	}
+	errs := make(chan error, len(ends))
+	for p, end := range ends {
+		go func(l *logstore.Log, end int64) { errs <- l.SyncThrough(end) }(logs[p], end)
+	}
+	var first error
+	for range ends {
+		if err := <-errs; err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// sync flushes every partition and returns the first error, so the periodic
+// flush of fsync=interval can report it instead of losing it.
+func (t *topic) sync() error {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	var first error
 	for _, l := range t.logs {
-		_ = l.Sync()
+		if err := l.Sync(); err != nil && !errors.Is(err, logstore.ErrClosed) && first == nil {
+			first = err
+		}
 	}
+	return first
 }
 
 func (t *topic) close() error {

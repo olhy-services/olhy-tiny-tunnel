@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"net/http"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -35,7 +34,7 @@ func (r remoteFlags) client() (*client.Client, error) {
 	return client.New(client.Options{
 		Address:    *r.server,
 		Token:      *r.token,
-		HTTPClient: &http.Client{Timeout: *r.timeout},
+		HTTPClient: client.NewHTTPClient(*r.timeout),
 		UserAgent:  "tinytunnel-cli/" + version,
 	})
 }

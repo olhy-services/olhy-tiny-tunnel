@@ -212,6 +212,13 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		status = "draining"
 		ready = false
 	}
+	// A partition whose fsync failed refuses writes until restart; report it so
+	// a load balancer or supervisor moves traffic to a standby.
+	if s.broker.StorageError() != nil {
+		code = http.StatusServiceUnavailable
+		status = "storage_failed"
+		ready = false
+	}
 	writeJSON(w, code, healthResponse{
 		Status:        status,
 		Ready:         ready,
