@@ -23,3 +23,7 @@ coverage.out
 .idea/
 .vscode/
 *.swp
+
+# Landing page
+/landing/node_modules/
+/landing/dist/
