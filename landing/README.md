@@ -45,6 +45,13 @@ Para usar um domínio próprio, descomente e ajuste o bloco `routes` em
   drenagem WebSocket. Os dados são de exemplo e a interface marca isso como
   "simulação interativa · dados de exemplo".
 - **Sessão de terminal do herói**: exemplo ilustrativo do CLI, marcado como tal.
+- **Cenas em pixel art (`src/pixel`)**: a página é uma escavação. O herói é a
+  superfície à noite, a faixa logo abaixo mostra as três partições como túneis
+  (o tatu empurra mensagens em `p0`, os consumidores acendem a cada ack) e cada
+  seção é uma fase mais funda — toca, camadas, rocha, aquífero, cristais, mina —
+  até a saída ao nascer do sol. São ilustração, não dados: os contadores só
+  marcam o ritmo da animação. Com `prefers-reduced-motion` cada cena vira um
+  quadro parado; fora da tela ou com a aba oculta, o desenho pausa.
 
 ## Estrutura
 
@@ -52,7 +59,7 @@ Para usar um domínio próprio, descomente e ajuste o bloco `routes` em
 |---|---|
 | `src/App.tsx` | composição das seções e textos |
 | `src/HeroTerminal.tsx` | animação de digitação da sessão de exemplo |
-| `src/Armadillo.tsx` | ilustração do tatu-bola empurrando os envelopes |
+| `src/pixel/` | pixel art em canvas: motor (`engine.ts`, `PixelCanvas.tsx`), sprites do tatu-bola e dos envelopes, cenas e o medidor de fase do header |
 | `src/BrokerLab.tsx` + `src/lab/` | simulador interativo em quatro modos |
 | `src/ApiExplorer.tsx` | exemplos reais de requisição/resposta |
 | `src/SdkTabs.tsx` | exemplos de Go, Node.js e CLI |

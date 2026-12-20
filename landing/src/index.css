@@ -19,6 +19,7 @@
   --bad: #e5634d;
   --bad-soft: #2a1512;
   --mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --pixel: "Silkscreen", var(--mono);
   --sans: "Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --radius: 6px;
   --radius-sm: 4px;

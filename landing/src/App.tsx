@@ -1,11 +1,13 @@
 import { ArrowRight, Terminal } from "lucide-react";
 import ApiExplorer from "./ApiExplorer";
 import ArchitectureDiagram from "./ArchitectureDiagram";
-import Armadillo from "./Armadillo";
 import BrokerLab from "./BrokerLab";
 import CopyButton from "./CopyButton";
 import HeroTerminal from "./HeroTerminal";
 import SdkTabs from "./SdkTabs";
+import LevelMeter from "./pixel/LevelMeter";
+import PixelCanvas from "./pixel/PixelCanvas";
+import { footerStroll, mascotDig, partitionTunnels, STAGES, surfaceNight } from "./pixel/scenes";
 import "./App.css";
 
 const REPO = "https://github.com/olhy-services/olhy-tiny-tunnel";
@@ -125,6 +127,7 @@ export default function App() {
             ))}
           </nav>
           <div className="header-actions">
+            <LevelMeter />
             <a className="btn btn-ghost btn-sm" href={REPO} target="_blank" rel="noreferrer">
               GitHub
             </a>
@@ -133,7 +136,12 @@ export default function App() {
       </header>
 
       <main id="conteudo">
-        <section id="topo" className="hero">
+        <section id="topo" className="hero" data-level="SUPERFÍCIE">
+          <PixelCanvas
+            scene={surfaceNight}
+            className="stage-bg"
+            avoid=".hero-copy > *, .hero-terminal, .spec-item"
+          />
           <div className="container hero-grid">
             <div className="hero-copy">
               <p className="kicker">
@@ -181,10 +189,19 @@ export default function App() {
           </div>
         </section>
 
-        <section id="identidade" className="section section-mascot">
+        <div className="tunnels">
+          <PixelCanvas scene={partitionTunnels} className="tunnels-canvas" />
+        </div>
+
+        <section id="identidade" className="section section-mascot" data-level="A TOCA">
+          <PixelCanvas scene={STAGES.entrance} className="stage-bg" />
           <div className="container mascot-grid">
-            <div className="mascot-art panel">
-              <Armadillo className="armadillo-svg" />
+            <div
+              className="mascot-art panel"
+              role="img"
+              aria-label="Tatu-bola em pixel art saindo do túnel e empurrando três mensagens até as posições 0, 1 e 2 da fila"
+            >
+              <PixelCanvas scene={mascotDig} className="mascot-canvas" />
             </div>
             <div className="mascot-copy">
               <p className="kicker">
@@ -216,11 +233,12 @@ export default function App() {
           </div>
         </section>
 
-        <section id="simulador" className="section section-lab">
+        <section id="simulador" className="section section-lab" data-level="LV.01 · TOCA">
+          <PixelCanvas scene={STAGES.burrow} className="stage-bg" />
           <div className="container">
             <div className="section-head">
               <p className="kicker">
-                <span className="kicker-num">01</span> · SIMULADOR
+                <span className="kicker-num kicker-lv">LV.01</span> · SIMULADOR
               </p>
               <h2>Veja o broker vivo, não um slide.</h2>
               <p>
@@ -233,11 +251,12 @@ export default function App() {
           </div>
         </section>
 
-        <section id="arquitetura" className="section">
+        <section id="arquitetura" className="section" data-level="LV.02 · CAMADAS">
+          <PixelCanvas scene={STAGES.strata} className="stage-bg" />
           <div className="container">
             <div className="section-head">
               <p className="kicker">
-                <span className="kicker-num">02</span> · ARQUITETURA
+                <span className="kicker-num kicker-lv">LV.02</span> · ARQUITETURA
               </p>
               <h2>Quatro camadas, um processo.</h2>
               <p>
@@ -262,11 +281,12 @@ export default function App() {
           </div>
         </section>
 
-        <section id="api" className="section">
+        <section id="api" className="section" data-level="LV.03 · ROCHA">
+          <PixelCanvas scene={STAGES.bedrock} className="stage-bg" />
           <div className="container">
             <div className="section-head">
               <p className="kicker">
-                <span className="kicker-num">03</span> · PROTOCOLO
+                <span className="kicker-num kicker-lv">LV.03</span> · PROTOCOLO
               </p>
               <h2>O contrato é JSON. A depuração é curl.</h2>
               <p>
@@ -279,11 +299,12 @@ export default function App() {
           </div>
         </section>
 
-        <section id="sdk" className="section">
+        <section id="sdk" className="section" data-level="LV.04 · AQUÍFERO">
+          <PixelCanvas scene={STAGES.aquifer} className="stage-bg" />
           <div className="container">
             <div className="section-head">
               <p className="kicker">
-                <span className="kicker-num">04</span> · SDKs E CLI
+                <span className="kicker-num kicker-lv">LV.04</span> · SDKs E CLI
               </p>
               <h2>Mesmo contrato em Go, Node.js e no terminal.</h2>
               <p>
@@ -296,11 +317,12 @@ export default function App() {
           </div>
         </section>
 
-        <section id="decisoes" className="section">
+        <section id="decisoes" className="section" data-level="LV.05 · CRISTAIS">
+          <PixelCanvas scene={STAGES.crystals} className="stage-bg" />
           <div className="container">
             <div className="section-head">
               <p className="kicker">
-                <span className="kicker-num">05</span> · DECISÕES
+                <span className="kicker-num kicker-lv">LV.05</span> · DECISÕES
               </p>
               <h2>Arquitetura registrada, não herdada.</h2>
               <p>
@@ -328,11 +350,12 @@ export default function App() {
           </div>
         </section>
 
-        <section id="comparativo" className="section">
+        <section id="comparativo" className="section" data-level="LV.06 · MINA">
+          <PixelCanvas scene={STAGES.mine} className="stage-bg" />
           <div className="container">
             <div className="section-head">
               <p className="kicker">
-                <span className="kicker-num">06</span> · COMPARATIVO
+                <span className="kicker-num kicker-lv">LV.06</span> · COMPARATIVO
               </p>
               <h2>Escolha a ferramenta pelo tamanho do problema.</h2>
               <p>
@@ -388,11 +411,12 @@ export default function App() {
           </div>
         </section>
 
-        <section id="comecar" className="section section-start">
+        <section id="comecar" className="section section-start" data-level="LV.07 · SAÍDA">
+          <PixelCanvas scene={STAGES.sunrise} className="stage-bg" />
           <div className="container">
             <div className="section-head">
               <p className="kicker">
-                <span className="kicker-num">07</span> · COMEÇAR
+                <span className="kicker-num kicker-lv">LV.07</span> · COMEÇAR
               </p>
               <h2>Do zero ao console em um comando.</h2>
               <p>
@@ -468,6 +492,7 @@ export default function App() {
       </main>
 
       <footer className="site-footer">
+        <PixelCanvas scene={footerStroll} className="footer-stroll" frameMs={90} />
         <div className="container footer-inner">
           <div>
             <span className="brand-name footer-brand">
