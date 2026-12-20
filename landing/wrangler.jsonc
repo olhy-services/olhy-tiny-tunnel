@@ -5,11 +5,9 @@
   "assets": {
     "directory": "./dist",
     "not_found_handling": "single-page-application"
-  }
-  // Domínio próprio: adicione "routes" com o padrão desejado antes do deploy,
-  // por exemplo:
-  // "routes": [
-  //   { "pattern": "tiny-tunnel.olhy.com.br", "custom_domain": true },
-  //   { "pattern": "tiny-tunnel.olhy.com.br/*", "zone_name": "olhy.com.br" }
-  // ]
+  },
+  // Publicado pelo Workers Builds a cada push no main (diretório raiz: landing).
+  "routes": [
+    { "pattern": "tiny-tunnel.olhy.com.br", "custom_domain": true }
+  ]
 }

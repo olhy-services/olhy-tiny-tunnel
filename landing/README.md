@@ -30,8 +30,10 @@ pnpm deploy:dry-run   # valida o build e o bundle sem publicar
 pnpm deploy           # publica com wrangler
 ```
 
-Para usar um domínio próprio, descomente e ajuste o bloco `routes` em
-`wrangler.jsonc` antes do deploy. A fonte (Geist e Geist Mono) é empacotada pelo
+O site publicado fica em **https://tiny-tunnel.olhy.com.br** (rota `custom_domain`
+em `wrangler.jsonc`). O deploy contínuo é o Workers Builds da Cloudflare ligado a
+este repositório: diretório raiz `landing`, build `pnpm build`, deploy
+`npx wrangler deploy`, a cada push no `main`. A fonte (Geist e Geist Mono) é empacotada pelo
 `@fontsource-variable`, sem requisição a terceiros em runtime.
 
 ## O que é real e o que é simulação
