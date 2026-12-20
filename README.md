@@ -711,6 +711,10 @@ O Tiny Tunnel é **single-node**. Para aumentar throughput:
 
 Para replicação, sharding entre nós ou failover automático, este não é o produto.
 
+> **Atenção:** o broker ainda não trava o `--data-dir`. Nunca aponte dois
+> processos para o mesmo diretório de dados, nem durante uma troca de versão. A
+> trava é o primeiro item do [roadmap](docs/ROADMAP.md).
+
 ---
 
 ## Limitações e roadmap
@@ -728,10 +732,18 @@ Limitações atuais, assumidas de propósito:
 - **Histórico curto no console**: a telemetria cobre até 15 minutos, amostrados
   enquanto alguém lê; histórico de longo prazo é papel do Prometheus.
 
-Roadmap em discussão (nada aqui é promessa):
+Avanços planejados, em ordem, estão em [`docs/ROADMAP.md`](docs/ROADMAP.md)
+(nada ali é promessa de data). O principal é disponibilidade **sem** cluster
+([ADR 0013](docs/adr/0013-disponibilidade-sem-cluster.md)):
 
-- mais testes de caos em recuperação de segmento;
-- replicação e failover continuam fora de escopo do single-node.
+0. trava exclusiva do diretório de dados, para dois processos nunca escreverem
+   no mesmo log — hoje essa proteção não existe;
+1. ativo/passivo com volume compartilhado;
+2. backup contínuo dos segmentos fechados para storage S3-compatível;
+3. réplica assíncrona só de leitura, com promoção manual.
+
+Cluster com consenso continua fora do escopo
+([ADR 0005](docs/adr/0005-single-node-primeiro.md)).
 
 O estudo comparativo com o NATS, com o que foi adotado e o que ficou de fora,
 está em [`docs/REFERENCES.md`](docs/REFERENCES.md); as decisões que mudaram

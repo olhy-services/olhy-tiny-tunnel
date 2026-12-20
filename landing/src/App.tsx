@@ -66,6 +66,7 @@ const ADRS: Array<[string, string, string]> = [
   ["0010", "Dedupe de publish por msg_id em memória, com janela configurável", "0010-dedupe-por-msg-id-em-memoria"],
   ["0011", "Reset de grupo por timestamp, com exatamente um alvo", "0011-reset-por-timestamp"],
   ["0012", "Drain de WebSocket no shutdown e reconexão automática no SDK Go", "0012-drain-de-websocket-e-reconexao"],
+  ["0013", "Disponibilidade sem cluster: trava do diretório, ativo/passivo e backup (proposta)", "0013-disponibilidade-sem-cluster"],
 ];
 
 const COMPARISON = [
@@ -340,7 +341,7 @@ export default function App() {
               <h2>Arquitetura registrada, não herdada.</h2>
               <p>
                 Toda decisão que mudou o contrato do broker virou uma ADR com contexto,
-                alternativas e consequências. São 12 documentos públicos no repositório.
+                alternativas e consequências. São 13 documentos públicos no repositório.
               </p>
             </div>
             <div className="adr-grid">
