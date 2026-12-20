@@ -4,6 +4,8 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/olhy-services/olhy-tiny-tunnel)](https://go.dev)
 [![License](https://img.shields.io/github/license/olhy-services/olhy-tiny-tunnel)](LICENSE)
 
+**Site:** [tiny-tunnel.olhy.com.br](https://tiny-tunnel.olhy.com.br) — simulador interativo do broker, arquitetura, API e início rápido.
+
 Broker de mensagens leve, single-node, escrito em Go. Fala HTTP/JSON e WebSocket,
 guarda tudo em disco com um log append-only por partição e traz um console
 administrativo embutido no próprio binário — sem JVM, sem cluster obrigatório,

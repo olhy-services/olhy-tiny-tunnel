@@ -8,6 +8,9 @@
   },
   // Publicado pelo Workers Builds a cada push no main (diretório raiz: landing).
   "routes": [
-    { "pattern": "tiny-tunnel.olhy.com.br", "custom_domain": true }
+    { "pattern": "tiny-tunnel.olhy.com.br", "custom_domain": true },
+    // A zona tem uma rota curinga "*/*" para o Worker da loja, e rota ganha de
+    // domínio próprio; esta rota mais específica ganha da curinga.
+    { "pattern": "tiny-tunnel.olhy.com.br/*", "zone_name": "olhy.com.br" }
   ]
 }
