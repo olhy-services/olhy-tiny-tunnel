@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
-import { CELL, createPainter, type DOMRectLike, type Scene } from "./engine";
+import { CELL, createPainter, type Scene } from "./engine";
 
 type Props = {
   scene: Scene;
   className?: string;
-  /** Selector, inside the canvas's parent, of text blocks the scene keeps clear. */
-  avoid?: string;
+  /** How many rows the scene is drawn for; the cell grows with the canvas height. */
+  rows: number;
   /** Frame interval in ms; old consoles ran slow. */
   frameMs?: number;
 };
@@ -15,17 +15,15 @@ type Props = {
  * screen or in a hidden tab and paints a single still frame under
  * prefers-reduced-motion.
  */
-export default function PixelCanvas({ scene, className, avoid, frameMs = 80 }: Props) {
+export default function PixelCanvas({ scene, className, rows, frameMs = 80 }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const canvas = ref.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
-    const host = canvas.parentElement;
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const blocked: DOMRectLike[] = [];
-    const painter = createPainter(ctx, blocked);
+    const painter = createPainter(ctx);
     let draw: (t: number) => void = () => {};
     let raf = 0;
     let last = 0;
@@ -38,23 +36,12 @@ export default function PixelCanvas({ scene, className, avoid, frameMs = 80 }: P
 
     const measure = () => {
       const box = canvas.getBoundingClientRect();
-      painter.cols = Math.max(1, Math.ceil(box.width / CELL));
-      painter.rows = Math.max(1, Math.ceil(box.height / CELL));
+      if (!box.height) return;
+      painter.cols = Math.max(1, Math.ceil((box.width / box.height) * rows));
+      painter.rows = rows;
       painter.still = motion.matches;
       canvas.width = painter.cols * CELL;
       canvas.height = painter.rows * CELL;
-      blocked.length = 0;
-      if (avoid && host) {
-        host.querySelectorAll(avoid).forEach((el) => {
-          const r = el.getBoundingClientRect();
-          blocked.push({
-            left: (r.left - box.left) / CELL - 2,
-            right: (r.right - box.left) / CELL + 2,
-            top: (r.top - box.top) / CELL - 2,
-            bottom: (r.bottom - box.top) / CELL + 2,
-          });
-        });
-      }
       draw = scene(painter);
       paint(performance.now());
     };
@@ -98,7 +85,7 @@ export default function PixelCanvas({ scene, className, avoid, frameMs = 80 }: P
       document.removeEventListener("visibilitychange", start);
       if (raf) window.cancelAnimationFrame(raf);
     };
-  }, [scene, avoid, frameMs]);
+  }, [scene, rows, frameMs]);
 
   return <canvas ref={ref} className={className} aria-hidden="true" />;
 }

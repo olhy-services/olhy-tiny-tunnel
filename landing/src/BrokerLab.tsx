@@ -11,7 +11,7 @@ const TABS: Array<{ id: TabId; label: string; hint: string; desc: string }> = [
     id: "log",
     label: "Log append-only",
     hint: "partição",
-    desc: "Cada chave cai em uma partição pelo hash FNV-1a 32. Cada partição tem o próprio log e offsets monotônicos — a unidade de paralelismo do broker.",
+    desc: "Cada chave cai em uma partição pelo hash FNV-1a 32. Cada partição tem o próprio log e offsets monotônicos, a unidade de paralelismo do broker.",
   },
   {
     id: "grupo",
@@ -29,7 +29,7 @@ const TABS: Array<{ id: TabId; label: string; hint: string; desc: string }> = [
     id: "drain",
     label: "Shutdown com drain",
     hint: "WebSocket",
-    desc: "No SIGTERM o servidor para de aceitar novas conexões, avisa draining nas sessões ativas e espera o ack do que já entregou antes de fechar — ou o drain_timeout_ms.",
+    desc: "No SIGTERM o servidor para de aceitar novas conexões, avisa draining nas sessões ativas e espera o ack do que já entregou antes de fechar, ou o drain_timeout_ms.",
   },
 ];
 

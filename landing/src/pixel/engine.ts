@@ -1,6 +1,6 @@
 import { GLYPHS, type Palette } from "./sprites";
 
-/** Size of one pixel-art cell in CSS pixels. */
+/** Size of one pixel-art cell in canvas pixels. */
 export const CELL = 4;
 
 export type Painter = {
@@ -12,8 +12,6 @@ export type Painter = {
   rect(x: number, y: number, w: number, h: number, color: string): void;
   sprite(rows: readonly string[], x: number, y: number, palette: Palette): void;
   text(value: string, x: number, y: number, color: string): void;
-  /** False when the cell sits behind a text block of the host section. */
-  free(x: number, y: number): boolean;
 };
 
 /** A scene builds its state for the current size and returns a frame painter. */
@@ -25,7 +23,7 @@ export function hash(n: number): number {
   return h - Math.floor(h);
 }
 
-export function createPainter(ctx: CanvasRenderingContext2D, blocked: readonly DOMRectLike[]): Painter {
+export function createPainter(ctx: CanvasRenderingContext2D): Painter {
   const p: Painter = {
     cols: 0,
     rows: 0,
@@ -61,11 +59,6 @@ export function createPainter(ctx: CanvasRenderingContext2D, blocked: readonly D
         cx += 4;
       }
     },
-    free(x, y) {
-      return !blocked.some((b) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom);
-    },
   };
   return p;
 }
-
-export type DOMRectLike = { left: number; right: number; top: number; bottom: number };

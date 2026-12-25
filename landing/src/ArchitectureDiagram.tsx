@@ -28,7 +28,6 @@ export default function ArchitectureDiagram() {
         {COLUMNS.map((col, i) => (
           <div key={col.title} className="arch-cell-wrap">
             <div className="arch-cell panel">
-              <span className="arch-step">camada 0{i + 1}</span>
               <h3 className="arch-title">{col.title}</h3>
               <span className="arch-pkg">{col.pkg}</span>
               <ul className="arch-list">

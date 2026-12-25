@@ -33,8 +33,9 @@ pnpm deploy           # publica com wrangler
 O site publicado fica em **https://tiny-tunnel.olhy.com.br** (rota `custom_domain`
 em `wrangler.jsonc`). O deploy contínuo é o Workers Builds da Cloudflare ligado a
 este repositório: diretório raiz `landing`, build `pnpm build`, deploy
-`npx wrangler deploy`, a cada push no `main`. A fonte (Geist e Geist Mono) é empacotada pelo
-`@fontsource-variable`, sem requisição a terceiros em runtime.
+`npx wrangler deploy`, a cada push no `main`. As fontes (Host Grotesk, Bricolage
+Grotesque e Geist Mono) vão no pacote, sem requisição a terceiros em runtime. O `prerender.mjs`
+grava o HTML da página no `dist/index.html` para os buscadores.
 
 ## O que é real e o que é simulação
 
@@ -46,14 +47,13 @@ este repositório: diretório raiz `landing`, build `pnpm build`, deploy
   com visibility timeout, dedupe por `msg_id` com janela de 2 min e o protocolo de
   drenagem WebSocket. Os dados são de exemplo e a interface marca isso como
   "simulação interativa · dados de exemplo".
-- **Sessão de terminal do herói**: exemplo ilustrativo do CLI, marcado como tal.
-- **Cenas em pixel art (`src/pixel`)**: a página é uma escavação. O herói é a
-  superfície à noite, a faixa logo abaixo mostra as três partições como túneis
-  (o tatu empurra mensagens em `p0`, os consumidores acendem a cada ack) e cada
-  seção é uma fase mais funda — toca, camadas, rocha, aquífero, cristais, mina —
-  até a saída ao nascer do sol. São ilustração, não dados: os contadores só
-  marcam o ritmo da animação. Com `prefers-reduced-motion` cada cena vira um
-  quadro parado; fora da tela ou com a aba oculta, o desenho pausa.
+- **Sessão de terminal**: exemplo ilustrativo do CLI, marcado como tal.
+- **Cena em pixel art (`src/pixel`)**: a página é um corte de terra. No topo, três
+  partições viram túneis: o tatu empurra mensagens em `p0` e os consumidores
+  acendem a cada ack. É ilustração, não dado. Com `prefers-reduced-motion` a cena
+  vira um quadro parado; fora da tela ou com a aba oculta, o desenho pausa.
+- **Cores**: cada seção é uma camada (`.earth-*` em `src/index.css`); menu e rodapé
+  são pretos, como na página da Olhy.
 
 ## Estrutura
 
@@ -62,7 +62,7 @@ este repositório: diretório raiz `landing`, build `pnpm build`, deploy
 | `src/App.tsx` | composição das seções e textos |
 | `src/HeroTerminal.tsx` | animação de digitação da sessão de exemplo |
 | `src/ui/` | `Code` e o destacador (`highlight.ts`) usados em todos os blocos de código: shell com prompt `$` não selecionável, Go, TypeScript e respostas HTTP/JSON |
-| `src/pixel/` | pixel art em canvas: motor (`engine.ts`, `PixelCanvas.tsx`), sprites do tatu-bola e dos envelopes, cenas e o medidor de fase do header |
+| `src/pixel/` | pixel art em canvas: motor (`engine.ts`, `PixelCanvas.tsx`), sprites do tatu-bola e dos envelopes e as cenas |
 | `src/BrokerLab.tsx` + `src/lab/` | simulador interativo em quatro modos |
 | `src/ApiExplorer.tsx` | exemplos reais de requisição/resposta |
 | `src/SdkTabs.tsx` | exemplos de Go, Node.js e CLI |

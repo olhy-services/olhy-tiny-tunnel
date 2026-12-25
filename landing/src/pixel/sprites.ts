@@ -72,8 +72,7 @@ export const TATU_BALL: readonly (readonly string[])[] = [
   ],
 ];
 
-export const ENVELOPE_COLORS: Palette = { W: "#E9EEEA", F: "#5D685F" };
-export const ENVELOPE_LIT: Palette = { W: "#74D3AE", F: "#0A2E22" };
+export const ENVELOPE_COLORS: Palette = { W: "#FFF3DF", F: "#A8562A" };
 
 export const ENVELOPE: readonly string[] = [
   "WWWWWWW",

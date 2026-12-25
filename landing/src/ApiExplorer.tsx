@@ -142,7 +142,7 @@ const ENDPOINTS: Endpoint[] = [
   "pending_redeliveries": 0
 }`,
     notes: [
-      "Envie exatamente um de offset (earliest, latest ou N) ou timestamp (RFC3339). Os dois juntos — ou nenhum — retornam 400.",
+      "Envie exatamente um de offset (earliest, latest ou N) ou timestamp (RFC3339). Os dois juntos, ou nenhum, retornam 400.",
       "Com timestamp, o grupo assume o primeiro offset gravado a partir daquele horário; se não houver mensagem depois dele, vai para o fim do log.",
       "Sem partition, o reset vale para todas as partições do tópico.",
     ],

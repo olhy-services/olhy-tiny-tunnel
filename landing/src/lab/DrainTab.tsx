@@ -44,7 +44,7 @@ function initialSim(): Sim {
     ],
     frames: [
       { id: 1, dir: "sys", text: "GET /healthz → 200 {\"status\":\"ok\",\"ready\":true}", tone: "ok" },
-      { id: 2, dir: "server", text: "worker-1 recebeu lote: p0/o41, p0/o42 — aguardando ack", tone: "info" },
+      { id: 2, dir: "server", text: "worker-1 recebeu lote: p0/o41, p0/o42, aguardando ack", tone: "info" },
       { id: 3, dir: "server", text: "worker-2 conectado · sem mensagens em voo", tone: "info" },
     ],
     nextFrameId: 4,
@@ -240,7 +240,7 @@ export default function DrainTab() {
                   ) : (
                     <>
                       <p className="drain-session-note">
-                        mensagens já entregues aguardando ack — o servidor não busca lotes novos, mas ainda
+                        mensagens já entregues aguardando ack, o servidor não busca lotes novos, mas ainda
                         aceita <code className="inline">ack</code>, <code className="inline">nack</code> e{" "}
                         <code className="inline">extend</code>:
                       </p>

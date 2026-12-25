@@ -1,4 +1,4 @@
-import { Activity, ArrowRight, HardDrive, ShieldCheck } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import ApiExplorer from "./ApiExplorer";
 import ArchitectureDiagram from "./ArchitectureDiagram";
 import BrokerLab from "./BrokerLab";
@@ -6,9 +6,9 @@ import CopyButton from "./CopyButton";
 import HeroTerminal from "./HeroTerminal";
 import SdkTabs from "./SdkTabs";
 import Code from "./ui/Code";
-import LevelMeter from "./pixel/LevelMeter";
 import PixelCanvas from "./pixel/PixelCanvas";
-import { footerStroll, mascotDig, partitionTunnels, STAGES, surfaceNight } from "./pixel/scenes";
+import { footerStroll, partitionTunnels } from "./pixel/scenes";
+import Logo from "./ui/Logo";
 import "./App.css";
 
 const REPO = "https://github.com/olhy-services/olhy-tiny-tunnel";
@@ -18,35 +18,21 @@ const NAV = [
   { href: "#arquitetura", label: "Arquitetura" },
   { href: "#api", label: "API" },
   { href: "#sdk", label: "SDKs" },
-  { href: "#decisoes", label: "Decisões" },
   { href: "#comparativo", label: "Comparativo" },
-];
-
-const SPECS = [
-  { label: "Protocolo", value: "HTTP/JSON + WebSocket" },
-  { label: "Armazenamento", value: "log append-only + CRC32-C" },
-  { label: "Entrega", value: "at-least-once com DLQ" },
-  { label: "Deploy", value: "1 binário estático" },
 ];
 
 const OPS_CARDS = [
   {
-    icon: HardDrive,
-    tag: "disco",
     title: "Persistência previsível",
     text: "Cada partição é um log append-only em segmentos com índice esparso, CRC32-C por registro e recuperação de cauda parcialmente escrita. Retenção por tempo e/ou tamanho remove segmentos antigos sem parar a escrita.",
     points: ["fsync always, interval (padrão 100 ms) ou never", "purge e retenção por partição", "offsets continuam avançando após purge"],
   },
   {
-    icon: Activity,
-    tag: "operação",
     title: "Operação sem surpresa",
-    text: "Telemetria curta amostrada na leitura — sem goroutine de fundo — mais /metrics no formato Prometheus e /healthz público que vira 503 durante o shutdown.",
+    text: "Telemetria curta amostrada na leitura, sem goroutine de fundo, mais /metrics no formato Prometheus e /healthz público que vira 503 durante o shutdown.",
     points: ["taxas de publicação/consumo/HTTP e latência p95", "histograma de latência e gauges de WebSocket", "drenagem de WebSocket com evento draining"],
   },
   {
-    icon: ShieldCheck,
-    tag: "acesso",
     title: "Segurança de verdade",
     text: "Chaves de API com papéis read < write < admin, guardadas como hash SHA-256, comparação em tempo constante, chaves dinâmicas e diário de auditoria das ações administrativas.",
     points: ["rate limit de autenticação por IP", "CORS configurável e headers de segurança", "segredos nunca em texto no disco"],
@@ -93,12 +79,14 @@ docker build -t olhy-tinytunnel:dev .
 docker run --rm -p 8080:8080 -v tt-data:/data olhy-tinytunnel:dev`;
 
 // Medianas de docs/BENCHMARK.md (2026-12-20). Atualize junto com o arquivo.
-const BENCH_ROWS: Array<[string, string, string, string]> = [
-  ["interval", "uma a uma", "24.520", "2,4 ms"],
-  ["interval", "lote de 100", "233.989", "15,6 ms"],
-  ["always", "uma a uma", "5.220", "4,7 ms"],
-  ["always", "lote de 100", "86.276", "87,8 ms"],
-];
+const BENCH_ROWS = [
+  { name: "Lotes de 100, disco a cada 100 ms", rate: 233_989, p99: "15,6 ms" },
+  { name: "Lotes de 100, disco sempre", rate: 86_276, p99: "87,8 ms" },
+  { name: "Uma a uma, disco a cada 100 ms", rate: 24_520, p99: "2,4 ms" },
+  { name: "Uma a uma, disco sempre", rate: 5_220, p99: "4,7 ms" },
+] as const;
+const BENCH_MAX = 233_989;
+const count = new Intl.NumberFormat("pt-BR");
 
 const LINKS = [
   { label: "README completo", href: `${REPO}#readme` },
@@ -111,16 +99,6 @@ const LINKS = [
   { label: "Licença", href: `${REPO}/blob/main/LICENSE` },
 ];
 
-function BrandMark() {
-  return (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true">
-      <path d="M3 19V12a7 7 0 0 1 14 0v7" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M7 19v-6a3 3 0 0 1 6 0v6" stroke="currentColor" strokeWidth="1.5" />
-      <rect x="15" y="10" width="6" height="4.5" rx="0.8" stroke="currentColor" strokeWidth="1.3" />
-    </svg>
-  );
-}
-
 export default function App() {
   return (
     <div className="page">
@@ -130,14 +108,12 @@ export default function App() {
 
       <header className="site-header">
         <div className="container header-inner">
-          <a className="brand" href="#topo" aria-label="Olhy Tiny Tunnel, início">
-            <span className="brand-mark">
-              <BrandMark />
-            </span>
-            <span className="brand-name">
-              olhy<span className="brand-slash">/</span>tiny-tunnel
-            </span>
-          </a>
+          <div className="brand">
+            <a href="https://company.olhy.com.br" aria-label="Olhy, página da empresa">
+              <Logo />
+            </a>
+            <a href="#topo">Tiny Tunnel</a>
+          </div>
           <nav className="nav" aria-label="Seções">
             {NAV.map((item) => (
               <a key={item.href} className="nav-link" href={item.href}>
@@ -146,8 +122,7 @@ export default function App() {
             ))}
           </nav>
           <div className="header-actions">
-            <LevelMeter />
-            <a className="btn btn-ghost btn-sm" href={REPO} target="_blank" rel="noreferrer">
+            <a className="btn btn-light" href={REPO} target="_blank" rel="noreferrer">
               GitHub
             </a>
           </div>
@@ -155,144 +130,62 @@ export default function App() {
       </header>
 
       <main id="conteudo">
-        <section id="topo" className="hero" data-level="SUPERFÍCIE">
-          <PixelCanvas
-            scene={surfaceNight}
-            className="stage-bg"
-            avoid=".hero-copy > *, .hero-terminal, .spec-item"
-          />
+        <section id="topo" className="hero">
           <div className="container hero-grid">
-            <div className="hero-copy">
-              <p className="kicker">
-                <span className="kicker-num">BROKER DE MENSAGENS</span> · GO · SINGLE-NODE
-              </p>
-              <h1 className="hero-title">
-                Mensageria séria em um
-                <span className="hero-title-em"> único binário.</span>
-              </h1>
+            <h1>Um túnel. Um binário. Sua fila anda.</h1>
+            <div>
               <p className="hero-lead">
-                Tópicos, partições, consumer groups e console administrativo no mesmo processo.
-                Protocolo JSON sobre HTTP e WebSocket, log append-only em disco e uma API que você
-                entende inteira — sem JVM, sem cluster obrigatório, sem etapa de build no frontend.
+                Um sistema põe a mensagem na entrada, outro pega na saída. O Tiny Tunnel guarda tudo em
+                disco no caminho. É um broker de mensagens de código aberto, feito em Go, que cabe num
+                servidor pequeno.
               </p>
               <div className="hero-actions">
-                <a className="btn btn-primary" href="#simulador">
-                  Explorar o simulador
-                  <ArrowRight size={16} aria-hidden="true" />
+                <a className="btn btn-primary" href="#comecar">
+                  Instalar
                 </a>
-                <a className="btn btn-ghost" href={REPO} target="_blank" rel="noreferrer">
-                  Ver no GitHub
+                <a className="btn btn-ghost" href="#simulador">
+                  Brincar no simulador
                 </a>
-              </div>
-              <ul className="hero-facts" aria-label="Fatos técnicos">
-                <li>Go 1.22+</li>
-                <li>uma única dependência externa</li>
-                <li>1 processo · 1 diretório de dados</li>
-              </ul>
-            </div>
-
-            <div className="hero-terminal">
-              <HeroTerminal />
-            </div>
-          </div>
-
-          <div className="container">
-            <dl className="spec-strip" aria-label="Especificações em resumo">
-              {SPECS.map((spec) => (
-                <div key={spec.label} className="spec-item">
-                  <dt>{spec.label}</dt>
-                  <dd>{spec.value}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        </section>
-
-        <div className="tunnels">
-          <PixelCanvas scene={partitionTunnels} className="tunnels-canvas" />
-        </div>
-
-        <section id="identidade" className="section section-mascot" data-level="A TOCA">
-          <PixelCanvas scene={STAGES.entrance} className="stage-bg" />
-          <div className="container mascot-grid">
-            <div
-              className="mascot-art panel"
-              role="img"
-              aria-label="Tatu-bola em pixel art saindo do túnel e empurrando três mensagens até as posições 0, 1 e 2 da fila"
-            >
-              <PixelCanvas scene={mascotDig} className="mascot-canvas" />
-            </div>
-            <div className="mascot-copy">
-              <p className="kicker">
-                <span className="kicker-num">POR QUE TATU-BOLA</span>
-              </p>
-              <h2 className="mascot-title">
-                Pequeno, resistente e
-                <br />
-                cavando o próprio túnel.
-              </h2>
-              <p className="mascot-text">
-                O tatu-bola cabe no que existe: cava o túnel, se protege e segue. O Tiny Tunnel
-                carrega o mesmo espírito — um broker que não precisa de exército para existir. Ele
-                abre o caminho pelo túnel que é seu e empurra cada mensagem para fora em fila, com
-                offset em cada envelope.
-              </p>
-              <p className="mascot-text mascot-text-muted">
-                O nome não é marketing de nuvem: é engenharia de terreno. Um processo enxuto que
-                resolve filas de trabalho, eventos de domínio e fan-out de webhooks sem pedir uma
-                plataforma inteira em troca.
-              </p>
-              <div className="mascot-tags">
-                <span className="mono-tag">single-node</span>
-                <span className="mono-tag">binário estático</span>
-                <span className="mono-tag">console embutido</span>
-                <span className="mono-tag">log em segmentos</span>
               </div>
             </div>
           </div>
+          <PixelCanvas scene={partitionTunnels} rows={50} className="tunnels-canvas" />
         </section>
 
-        <section id="simulador" className="section section-lab" data-level="LV.01 · TOCA">
-          <PixelCanvas scene={STAGES.burrow} className="stage-bg" />
+        <section id="tatu" className="section earth-clay">
+          <div className="container tatu-grid">
+            <div>
+              <h2>O tatu-bola não precisa de um exército.</h2>
+              <p className="lead">
+                Kafka resolve problema gigante e pede um time para cuidar. Muita empresa só precisa que
+                o pedido vire nota, que a nota vire e-mail e que nada se perca se a luz cair. Para isso,
+                um bicho pequeno que cava o próprio túnel basta.
+              </p>
+            </div>
+            <HeroTerminal />
+          </div>
+        </section>
+
+        <section id="simulador" className="section earth-deep">
           <div className="container">
             <div className="section-head">
-              <p className="kicker">
-                <span className="kicker-num kicker-lv">LV.01</span> · SIMULADOR
-              </p>
-              <h2>Veja o broker vivo, não um slide.</h2>
-              <p>
-                Publicação, partição, ack, dedupe e drenagem são regras reais do código rodando
-                aqui em JavaScript: FNV-1a 32, assignment por módulo, janela de idempotência e
-                frames do protocolo WebSocket. Mexe nos controles.
-              </p>
+              <h2>Mexa no túnel.</h2>
+              <p>As regras são as mesmas do código em Go, rodando aqui em JavaScript. Publique, derrube um consumidor, repita uma mensagem e veja o que acontece.</p>
             </div>
             <BrokerLab />
           </div>
         </section>
 
-        <section id="arquitetura" className="section" data-level="LV.02 · CAMADAS">
-          <PixelCanvas scene={STAGES.strata} className="stage-bg" />
+        <section id="arquitetura" className="section earth-sand">
           <div className="container">
             <div className="section-head">
-              <p className="kicker">
-                <span className="kicker-num kicker-lv">LV.02</span> · ARQUITETURA
-              </p>
-              <h2>Quatro camadas, um processo.</h2>
-              <p>
-                O binário embute API, broker, armazenamento e console. Cada pacote tem uma
-                responsabilidade só — e o desenho inteiro cabe na tela.
-              </p>
+              <h2>Quatro camadas. Um processo.</h2>
+              <p>API, fila, disco e console sobem juntos. Não há segunda peça para instalar.</p>
             </div>
             <ArchitectureDiagram />
             <div className="ops-grid">
               {OPS_CARDS.map((card) => (
                 <article key={card.title} className="ops-card panel">
-                  <div className="ops-head">
-                    <span className="ops-icon" aria-hidden="true">
-                      <card.icon size={16} />
-                    </span>
-                    <span className="ops-tag">{card.tag}</span>
-                  </div>
                   <h3>{card.title}</h3>
                   <p>{card.text}</p>
                   <ul>
@@ -306,88 +199,31 @@ export default function App() {
           </div>
         </section>
 
-        <section id="api" className="section" data-level="LV.03 · ROCHA">
-          <PixelCanvas scene={STAGES.bedrock} className="stage-bg" />
+        <section id="api" className="section earth-deep">
           <div className="container">
             <div className="section-head">
-              <p className="kicker">
-                <span className="kicker-num kicker-lv">LV.03</span> · PROTOCOLO
-              </p>
-              <h2>O contrato é JSON. A depuração é curl.</h2>
-              <p>
-                Sem protocolo binário proprietário no caminho: publicar, consumir, confirmar e
-                resetar são rotas REST com envelope de erro único. O console usa exatamente essa
-                API — não existe rótula privilegiada.
-              </p>
+              <h2>Se você sabe usar curl, já sabe usar.</h2>
+              <p>Publicar, consumir e confirmar são rotas HTTP com JSON. O console usa a mesma API que você.</p>
             </div>
             <ApiExplorer />
           </div>
         </section>
 
-        <section id="sdk" className="section" data-level="LV.04 · AQUÍFERO">
-          <PixelCanvas scene={STAGES.aquifer} className="stage-bg" />
+        <section id="sdk" className="section earth-clay">
           <div className="container">
             <div className="section-head">
-              <p className="kicker">
-                <span className="kicker-num kicker-lv">LV.04</span> · SDKs E CLI
-              </p>
-              <h2>Mesmo contrato em Go, Node.js e no terminal.</h2>
-              <p>
-                O SDK Go e a CLI moram no mesmo módulo. O SDK Node.js não tem dependências de
-                runtime e valida as respostas antes de entregar. WebSocket com reconexão e
-                backoff é o padrão nos dois.
-              </p>
+              <h2>Go, Node.js ou terminal.</h2>
+              <p>A conexão cai? Os dois SDKs reconectam sozinhos. O de Node.js não traz nenhuma outra dependência.</p>
             </div>
             <SdkTabs />
           </div>
         </section>
 
-        <section id="decisoes" className="section" data-level="LV.05 · CRISTAIS">
-          <PixelCanvas scene={STAGES.crystals} className="stage-bg" />
+        <section id="comparativo" className="section earth-gold">
           <div className="container">
             <div className="section-head">
-              <p className="kicker">
-                <span className="kicker-num kicker-lv">LV.05</span> · DECISÕES
-              </p>
-              <h2>Arquitetura registrada, não herdada.</h2>
-              <p>
-                Toda decisão que mudou o contrato do broker virou uma ADR com contexto,
-                alternativas e consequências. São 14 documentos públicos no repositório.
-              </p>
-            </div>
-            <div className="adr-grid">
-              {ADRS.map(([num, title, slug]) => (
-                <a
-                  key={num}
-                  className="adr-card panel"
-                  href={`${REPO}/blob/main/docs/adr/${slug}.md`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <span className="adr-num">{num}</span>
-                  <span className="adr-title">{title}</span>
-                  <span className="adr-arrow" aria-hidden="true">
-                    <ArrowRight size={14} />
-                  </span>
-                </a>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section id="comparativo" className="section" data-level="LV.06 · MINA">
-          <PixelCanvas scene={STAGES.mine} className="stage-bg" />
-          <div className="container">
-            <div className="section-head">
-              <p className="kicker">
-                <span className="kicker-num kicker-lv">LV.06</span> · COMPARATIVO
-              </p>
-              <h2>Escolha a ferramenta pelo tamanho do problema.</h2>
-              <p>
-                O Tiny Tunnel não finge ser Kafka. Ele troca escala horizontal por simplicidade
-                operacional e legibilidade. Se precisa de cluster, transação distribuída ou
-                milhões por segundo, use um dos projetos da direita.
-              </p>
+              <h2>Do tamanho do seu problema.</h2>
+              <p>O Tiny Tunnel não finge ser Kafka. Se você precisa de cluster ou de milhões de mensagens por segundo, use um dos vizinhos de tabela.</p>
             </div>
             <div className="compare-wrap panel">
               <table className="compare-table">
@@ -433,36 +269,23 @@ export default function App() {
                 </ul>
               </div>
             </div>
-            <div className="bench panel">
-              <div className="win-bar">
-                <span className="win-title">benchmark · um nó</span>
-                <span className="win-meta">tinytunnel bench</span>
-              </div>
-              <div className="bench-scroll">
-                <table className="compare-table bench-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">fsync</th>
-                      <th scope="col">Envio</th>
-                      <th scope="col" className="col-tiny">msg/s</th>
-                      <th scope="col">p99</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {BENCH_ROWS.map(([fsync, mode, rate, p99]) => (
-                      <tr key={fsync + mode}>
-                        <th scope="row">{fsync}</th>
-                        <td>{mode}</td>
-                        <td className="col-tiny">{rate}</td>
-                        <td>{p99}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+            <div className="bench">
+              <h3>Quantas mensagens por segundo, num notebook comum</h3>
+              <ol className="bench-list">
+                {BENCH_ROWS.map((row) => (
+                  <li key={row.name}>
+                    <span className="bench-name">{row.name}</span>
+                    <span className="bench-track">
+                      <span style={{ width: `${(row.rate / BENCH_MAX) * 100}%` }} />
+                    </span>
+                    <span className="bench-rate">{count.format(row.rate)}</span>
+                    <span className="bench-p99">p99 {row.p99}</span>
+                  </li>
+                ))}
+              </ol>
               <p className="bench-note">
                 Medido em 2026-12-20 num notebook i5-10210U com SSD NVMe, cliente e servidor na mesma
-                máquina, 16 publicadores, valores de 256 B, mediana de 3 rodadas; p99 é por requisição. É um piso, não um teto: reproduza com{" "}
+                máquina, 16 publicadores, valores de 256 B, mediana de 3 rodadas; p99 é por requisição. “Disco” é o fsync: <code>interval</code> ou <code>always</code>. Reproduza com{" "}
                 <code>scripts/bench-local.sh</code> e veja o{" "}
                 <a href={`${REPO}/blob/main/docs/BENCHMARK.md`} target="_blank" rel="noreferrer">
                   método e os demais cenários
@@ -473,14 +296,36 @@ export default function App() {
           </div>
         </section>
 
-        <section id="comecar" className="section section-start" data-level="LV.07 · SAÍDA">
-          <PixelCanvas scene={STAGES.sunrise} className="stage-bg" />
+        <section id="decisoes" className="section earth-sand">
           <div className="container">
             <div className="section-head">
-              <p className="kicker">
-                <span className="kicker-num kicker-lv">LV.07</span> · COMEÇAR
-              </p>
-              <h2>Do zero ao console em um comando.</h2>
+              <h2>Todo porquê está escrito.</h2>
+              <p>São 14 decisões públicas, cada uma com o contexto, as alternativas e o preço que se paga.</p>
+            </div>
+            <div className="adr-grid">
+              {ADRS.map(([num, title, slug]) => (
+                <a
+                  key={num}
+                  className="adr-card panel"
+                  href={`${REPO}/blob/main/docs/adr/${slug}.md`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <span className="adr-num">{num}</span>
+                  <span className="adr-title">{title}</span>
+                  <span className="adr-arrow" aria-hidden="true">
+                    <ArrowRight size={14} />
+                  </span>
+                </a>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section id="comecar" className="section earth-sky">
+          <div className="container">
+            <div className="section-head">
+              <h2>Pode cavar.</h2>
               <p>
                 Requer Go 1.22+. Sem chaves configuradas o broker sobe aberto para avaliação;
                 em qualquer ambiente exposto, defina <code className="inline">TINYTUNNEL_API_KEYS</code>.
@@ -540,18 +385,16 @@ export default function App() {
       </main>
 
       <footer className="site-footer">
-        <PixelCanvas scene={footerStroll} className="footer-stroll" frameMs={90} />
+        <PixelCanvas scene={footerStroll} rows={12} className="footer-stroll" frameMs={90} />
         <div className="container footer-inner">
-          <div>
-            <span className="brand-name footer-brand">
-              olhy<span className="brand-slash">/</span>tiny-tunnel
-            </span>
-            <p className="footer-note">Broker de mensagens leve, single-node, escrito em Go.</p>
-          </div>
+          <Logo className="footer-logo" />
+          <p>
+            Código aberto da Olhy. Conheça também o <a href="https://gateway.olhy.com.br">Olhy Gateway</a> e os{" "}
+            <a href="https://company.olhy.com.br">outros produtos</a>.
+          </p>
           <div className="footer-links">
             <a href={REPO} target="_blank" rel="noreferrer">GitHub</a>
             <a href={`${REPO}/blob/main/docs/API.md`} target="_blank" rel="noreferrer">API</a>
-            <a href={`${REPO}/tree/main/docs/adr`} target="_blank" rel="noreferrer">ADRs</a>
             <a href={`${REPO}/blob/main/LICENSE`} target="_blank" rel="noreferrer">Licença</a>
           </div>
         </div>

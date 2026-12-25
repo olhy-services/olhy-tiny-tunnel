@@ -5,16 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port=3010 --host=0.0.0.0",
-    "build": "vite build",
+    "build": "vite build && node prerender.mjs",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
-    "deploy": "vite build && wrangler deploy",
-    "deploy:dry-run": "vite build && wrangler deploy --dry-run"
+    "deploy": "pnpm build && wrangler deploy",
+    "deploy:dry-run": "pnpm build && wrangler deploy --dry-run"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "^5.3.1",
     "@fontsource-variable/geist-mono": "^5.3.1",
-    "@fontsource/silkscreen": "^5.3.1",
     "@tailwindcss/vite": "^4.1.14",
     "lucide-react": "^0.546.0",
     "react": "^19.0.0",
